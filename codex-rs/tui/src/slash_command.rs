@@ -159,6 +159,14 @@ impl SlashCommand {
         self.into()
     }
 
+    /// User-visible argument hint shown after the command name in the popup.
+    pub fn argument_hint(self) -> Option<&'static str> {
+        match self {
+            SlashCommand::Tui => Some("[inline|fullscreen]"),
+            _ => None,
+        }
+    }
+
     /// Whether this command supports inline args (for example `/review ...`).
     pub fn supports_inline_args(self) -> bool {
         matches!(

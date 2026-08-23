@@ -204,7 +204,10 @@ impl CommandPopup {
         matches
             .into_iter()
             .map(|(item, indices)| {
-                let name = format!("/{}", item.command());
+                let name = match item.argument_hint() {
+                    Some(argument_hint) => format!("/{} {argument_hint}", item.command()),
+                    None => format!("/{}", item.command()),
+                };
                 let description = item.description().to_string();
                 GenericDisplayRow {
                     name,
@@ -257,6 +260,13 @@ impl CommandItem {
         match self {
             Self::Builtin(cmd) => cmd.description(),
             Self::ServiceTier(command) => &command.description,
+        }
+    }
+
+    fn argument_hint(&self) -> Option<&str> {
+        match self {
+            Self::Builtin(cmd) => cmd.argument_hint(),
+            Self::ServiceTier(_) => None,
         }
     }
 }
@@ -318,6 +328,24 @@ mod tests {
             }
             None => panic!("expected a selected command for exact match"),
         }
+    }
+
+    #[test]
+    fn tui_command_argument_hint_snapshot() {
+        let mut popup = CommandPopup::new(CommandPopupFlags::default(), Vec::new());
+        popup.on_composer_text_change("/tui".to_string());
+
+        let width = 72;
+        let area = Rect::new(
+            /*x*/ 0,
+            /*y*/ 0,
+            width,
+            popup.calculate_required_height(width),
+        );
+        let mut buf = Buffer::empty(area);
+        popup.render_ref(area, &mut buf);
+
+        insta::assert_snapshot!("command_popup_tui_argument_hint", format!("{buf:?}"));
     }
 
     #[test]
