@@ -72,6 +72,30 @@ impl Handler {
             .input_queue
             .subscribe_activity(turn_state.as_deref())
             .await;
+        session
+            .services
+            .agent_control
+            .register_session_root(session.thread_id, turn.parent_thread_id);
+        let current_agent_name = turn
+            .session_source
+            .get_agent_path()
+            .unwrap_or_else(AgentPath::root)
+            .to_string();
+        let has_active_agents = session
+            .services
+            .agent_control
+            .list_agents(&turn.session_source, /*path_prefix*/ None)
+            .await
+            .map(|agents| {
+                agents.into_iter().any(|agent| {
+                    agent.agent_name != current_agent_name
+                        && matches!(
+                            agent.agent_status,
+                            AgentStatus::PendingInit | AgentStatus::Running
+                        )
+                })
+            })
+            .unwrap_or(true);
 
         session
             .emit_turn_item_started(
@@ -92,7 +116,13 @@ impl Handler {
             .await;
 
         let deadline = Instant::now() + Duration::from_millis(timeout_ms as u64);
-        let outcome = wait_for_activity(&mut activity_rx, pending_activity, deadline).await;
+        let outcome = wait_for_activity(
+            &mut activity_rx,
+            pending_activity,
+            has_active_agents,
+            deadline,
+        )
+        .await;
         let result = WaitAgentResult::from_outcome(outcome, requested_timeout_ms, timeout_ms);
 
         session
@@ -144,6 +174,7 @@ impl WaitAgentResult {
         let message = match outcome {
             WaitOutcome::MailboxActivity => "Wait completed.",
             WaitOutcome::Steered => "Wait interrupted by new input.",
+            WaitOutcome::NoActiveAgents => "No active agents to wait for.",
             WaitOutcome::TimedOut => "Wait timed out.",
         };
         let message = match requested_timeout_ms {
@@ -181,25 +212,36 @@ impl ToolOutput for WaitAgentResult {
 enum WaitOutcome {
     MailboxActivity,
     Steered,
+    NoActiveAgents,
     TimedOut,
 }
 
 async fn wait_for_activity(
     activity_rx: &mut tokio::sync::watch::Receiver<InputQueueActivity>,
     pending_activity: Option<InputQueueActivity>,
+    has_active_agents: bool,
     deadline: Instant,
 ) -> WaitOutcome {
     if let Some(activity) = pending_activity {
-        return match activity {
-            InputQueueActivity::Mailbox => WaitOutcome::MailboxActivity,
-            InputQueueActivity::Steer => WaitOutcome::Steered,
+        return activity.into();
+    }
+    if !has_active_agents {
+        return match activity_rx.has_changed() {
+            Ok(true) => (*activity_rx.borrow_and_update()).into(),
+            Ok(false) | Err(_) => WaitOutcome::NoActiveAgents,
         };
     }
     match timeout_at(deadline, activity_rx.changed()).await {
-        Ok(Ok(())) => match *activity_rx.borrow_and_update() {
-            InputQueueActivity::Mailbox => WaitOutcome::MailboxActivity,
-            InputQueueActivity::Steer => WaitOutcome::Steered,
-        },
+        Ok(Ok(())) => (*activity_rx.borrow_and_update()).into(),
         Ok(Err(_)) | Err(_) => WaitOutcome::TimedOut,
+    }
+}
+
+impl From<InputQueueActivity> for WaitOutcome {
+    fn from(value: InputQueueActivity) -> Self {
+        match value {
+            InputQueueActivity::Mailbox => Self::MailboxActivity,
+            InputQueueActivity::Steer => Self::Steered,
+        }
     }
 }
