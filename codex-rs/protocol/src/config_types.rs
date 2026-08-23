@@ -665,6 +665,20 @@ pub enum AltScreenMode {
     Never,
 }
 
+/// Selects how the primary TUI conversation surface is rendered.
+#[derive(
+    Debug, Serialize, Deserialize, Default, Clone, Copy, PartialEq, Eq, Display, JsonSchema, TS,
+)]
+#[serde(rename_all = "lowercase")]
+#[strum(serialize_all = "lowercase")]
+pub enum TuiRenderMode {
+    /// Render into the terminal's normal scrollback buffer.
+    #[default]
+    Inline,
+    /// Render the conversation in the terminal's alternate screen buffer.
+    Fullscreen,
+}
+
 /// Initial collaboration mode to use when the TUI starts.
 #[derive(
     Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Hash, JsonSchema, TS, Default,

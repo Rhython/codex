@@ -36,6 +36,8 @@ use crate::tui;
 use crate::tui::TuiEvent;
 use crossterm::event::KeyCode;
 use crossterm::event::KeyEvent;
+use crossterm::event::MouseEvent;
+use crossterm::event::MouseEventKind;
 use ratatui::buffer::Buffer;
 use ratatui::buffer::Cell;
 use ratatui::layout::Rect;
@@ -321,6 +323,21 @@ impl PagerView {
             _ => {
                 return Ok(());
             }
+        }
+        tui.frame_requester()
+            .schedule_frame_in(crate::tui::TARGET_FRAME_INTERVAL);
+        Ok(())
+    }
+
+    fn handle_mouse_event(&mut self, tui: &mut tui::Tui, mouse_event: MouseEvent) -> Result<()> {
+        match mouse_event.kind {
+            MouseEventKind::ScrollUp => {
+                self.scroll_offset = self.scroll_offset.saturating_sub(/*rhs*/ 3);
+            }
+            MouseEventKind::ScrollDown => {
+                self.scroll_offset = self.scroll_offset.saturating_add(/*rhs*/ 3);
+            }
+            _ => return Ok(()),
         }
         tui.frame_requester()
             .schedule_frame_in(crate::tui::TARGET_FRAME_INTERVAL);
@@ -922,6 +939,7 @@ impl TranscriptOverlay {
                 }
                 other => self.view.handle_key_event(tui, other),
             },
+            TuiEvent::Mouse(mouse_event) => self.view.handle_mouse_event(tui, mouse_event),
             TuiEvent::Draw | TuiEvent::Resume | TuiEvent::Resize(_) => {
                 tui.draw(u16::MAX, |frame| {
                     self.render(frame.area(), frame.buffer);
@@ -996,6 +1014,7 @@ impl StaticOverlay {
                 }
                 other => self.view.handle_key_event(tui, other),
             },
+            TuiEvent::Mouse(mouse_event) => self.view.handle_mouse_event(tui, mouse_event),
             TuiEvent::Draw | TuiEvent::Resume | TuiEvent::Resize(_) => {
                 tui.draw(u16::MAX, |frame| {
                     self.render(frame.area(), frame.buffer);
@@ -1023,6 +1042,41 @@ mod tests {
     use std::sync::atomic::AtomicUsize;
     use std::sync::atomic::Ordering;
     use std::time::Duration;
+
+    #[tokio::test]
+    async fn pager_mouse_wheel_updates_scroll_offset() {
+        let mut view = PagerView::new(
+            vec![Box::new(Paragraph::new(vec![Line::from("line"); 20]))],
+            "TEST".to_string(),
+            /*scroll_offset*/ 0,
+            crate::keymap::RuntimeKeymap::defaults().pager,
+        );
+        let mut tui = crate::tui::test_support::make_test_tui().expect("test tui");
+
+        view.handle_mouse_event(
+            &mut tui,
+            MouseEvent {
+                kind: MouseEventKind::ScrollDown,
+                column: 0,
+                row: 0,
+                modifiers: crossterm::event::KeyModifiers::NONE,
+            },
+        )
+        .expect("scroll down");
+        assert_eq!(view.scroll_offset, 3);
+
+        view.handle_mouse_event(
+            &mut tui,
+            MouseEvent {
+                kind: MouseEventKind::ScrollUp,
+                column: 0,
+                row: 0,
+                modifiers: crossterm::event::KeyModifiers::NONE,
+            },
+        )
+        .expect("scroll up");
+        assert_eq!(view.scroll_offset, 0);
+    }
 
     use crate::diff_model::FileChange;
     use crate::exec_cell::CommandOutput;

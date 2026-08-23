@@ -102,6 +102,7 @@ use codex_protocol::config_types::SandboxMode;
 use codex_protocol::config_types::ServiceTier;
 use codex_protocol::config_types::ShellEnvironmentPolicy;
 use codex_protocol::config_types::TrustLevel;
+use codex_protocol::config_types::TuiRenderMode;
 use codex_protocol::config_types::Verbosity;
 use codex_protocol::config_types::WebSearchConfig;
 use codex_protocol::config_types::WebSearchMode;
@@ -754,6 +755,9 @@ pub struct Config {
     /// - `always`: Always use alternate screen.
     /// - `never`: Never use alternate screen (inline mode, preserves scrollback).
     pub tui_alternate_screen: AltScreenMode,
+
+    /// Controls how the primary TUI conversation surface is rendered.
+    pub tui_render_mode: TuiRenderMode,
     /// Ordered list of status line item identifiers for the TUI.
     ///
     /// When unset, the TUI defaults to: `model-with-reasoning` and `current-dir`.
@@ -4307,6 +4311,11 @@ impl Config {
                 .tui
                 .as_ref()
                 .map(|t| t.alternate_screen)
+                .unwrap_or_default(),
+            tui_render_mode: cfg
+                .tui
+                .as_ref()
+                .map(|t| t.render_mode)
                 .unwrap_or_default(),
             tui_status_line: cfg.tui.as_ref().and_then(|t| t.status_line.clone()),
             tui_status_line_use_colors: cfg

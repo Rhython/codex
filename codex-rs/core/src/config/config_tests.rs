@@ -1191,6 +1191,7 @@ fn config_toml_deserializes_model_availability_nux() {
             vim_mode_default: false,
             raw_output_mode: false,
             alternate_screen: AltScreenMode::default(),
+            render_mode: TuiRenderMode::default(),
             status_line: None,
             status_line_use_colors: true,
             terminal_title: None,
@@ -1349,6 +1350,39 @@ async fn runtime_config_uses_tui_raw_output_mode() {
     .expect("load config");
 
     assert!(cfg.tui_raw_output_mode);
+}
+
+#[test]
+fn test_tui_render_mode_defaults_to_inline() {
+    let parsed: ConfigToml = toml::from_str("[tui]").expect("deserialize empty [tui] table");
+
+    assert_eq!(
+        parsed
+            .tui
+            .expect("config should include tui section")
+            .render_mode,
+        TuiRenderMode::Inline
+    );
+}
+
+#[tokio::test]
+async fn runtime_config_uses_fullscreen_tui_render_mode() {
+    let cfg_toml: ConfigToml = toml::from_str(
+        r#"
+        [tui]
+        render_mode = "fullscreen"
+        "#,
+    )
+    .expect("deserialize fullscreen TUI render mode");
+    let cfg = Config::load_from_base_config_with_overrides(
+        cfg_toml,
+        ConfigOverrides::default(),
+        tempdir().expect("tempdir").abs(),
+    )
+    .await
+    .expect("load config");
+
+    assert_eq!(cfg.tui_render_mode, TuiRenderMode::Fullscreen);
 }
 
 #[test]
@@ -4270,6 +4304,7 @@ fn tui_config_missing_notifications_field_defaults_to_enabled() {
             vim_mode_default: false,
             raw_output_mode: false,
             alternate_screen: AltScreenMode::Auto,
+            render_mode: TuiRenderMode::Inline,
             status_line: None,
             status_line_use_colors: true,
             terminal_title: None,

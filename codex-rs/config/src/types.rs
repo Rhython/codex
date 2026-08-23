@@ -18,6 +18,7 @@ pub use codex_protocol::config_types::ApprovalsReviewer;
 pub use codex_protocol::config_types::ModeKind;
 pub use codex_protocol::config_types::Personality;
 pub use codex_protocol::config_types::ServiceTier;
+pub use codex_protocol::config_types::TuiRenderMode;
 pub use codex_protocol::config_types::WebSearchMode;
 use codex_utils_absolute_path::AbsolutePathBuf;
 use std::collections::BTreeMap;
@@ -726,6 +727,11 @@ pub struct Tui {
     /// - `never`: Never use alternate screen (inline mode only, preserves scrollback).
     #[serde(default)]
     pub alternate_screen: AltScreenMode,
+
+    /// Controls how the primary conversation surface is rendered.
+    /// Defaults to `inline`, which preserves terminal scrollback.
+    #[serde(default)]
+    pub render_mode: TuiRenderMode,
 
     /// Ordered list of status line item identifiers.
     ///

@@ -57,6 +57,7 @@ use codex_protocol::ThreadId;
 use codex_protocol::auth::AuthMode;
 use codex_protocol::config_types::AltScreenMode;
 use codex_protocol::config_types::SandboxMode;
+use codex_protocol::config_types::TuiRenderMode;
 #[cfg(target_os = "windows")]
 use codex_protocol::config_types::WindowsSandboxLevel;
 use codex_rollout::StateDbHandle;
@@ -987,6 +988,13 @@ async fn run_ratatui_app(
         prev_hook(info);
     }));
     let (mut tui, mut terminal_restore_guard, mut startup_draft) = startup_draft.into_parts();
+    let initial_use_alt_screen =
+        determine_alt_screen_mode(cli.no_alt_screen, initial_config.tui_alternate_screen);
+    tui.set_alt_screen_enabled(initial_use_alt_screen);
+    if initial_config.tui_render_mode == TuiRenderMode::Fullscreen && initial_use_alt_screen {
+        tui.enter_alt_screen()?;
+        tui.set_mouse_capture_enabled(/*enabled*/ true)?;
+    }
 
     #[cfg(not(debug_assertions))]
     {
@@ -1589,7 +1597,27 @@ async fn run_ratatui_app(
     let images = shared.into_inner().images;
 
     let use_alt_screen = determine_alt_screen_mode(no_alt_screen, config.tui_alternate_screen);
+    if tui.is_alt_screen_active()
+        && (config.tui_render_mode != TuiRenderMode::Fullscreen || !use_alt_screen)
+    {
+        tui.set_mouse_capture_enabled(/*enabled*/ false)?;
+        tui.leave_alt_screen()?;
+    }
     tui.set_alt_screen_enabled(use_alt_screen);
+    if config.tui_render_mode == TuiRenderMode::Fullscreen {
+        if use_alt_screen {
+            if !tui.is_alt_screen_active() {
+                tui.enter_alt_screen()?;
+                tui.set_mouse_capture_enabled(/*enabled*/ true)?;
+            }
+        } else {
+            config.tui_render_mode = TuiRenderMode::Inline;
+            config.startup_warnings.push(
+                "Fullscreen rendering was disabled by --no-alt-screen or tui.alternate_screen=never."
+                    .to_string(),
+            );
+        }
+    }
     let mut app_server = match app_server {
         Some(app_server) => app_server,
         None => match startup_draft

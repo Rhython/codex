@@ -1,0 +1,28 @@
+---
+source: tui/src/app/fullscreen_tests.rs
+expression: rendered
+---
+Session header
+
+User: Please inspect the renderer.
+
+Assistant: The transcript remains above the fixed composer.
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+› Ask Codex to do anything
+
+  gpt-5.6-sol default · C:\tmp\project

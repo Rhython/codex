@@ -218,6 +218,7 @@ mod config_persistence;
 mod connector_mentions;
 mod event_dispatch;
 mod file_change_approvals;
+mod fullscreen;
 mod history_pagination;
 mod history_ui;
 mod input;
@@ -547,6 +548,8 @@ pub(crate) struct App {
     last_thread_usage_status_cell: Option<history_ui::ThreadUsageStatusHistory>,
     pub(crate) pending_thread_usage_history_refresh: bool,
 
+    fullscreen: fullscreen::FullscreenState,
+
     // Pager overlay state (Transcript or Static like Diff)
     pub(crate) overlay: Option<Overlay>,
     pub(crate) deferred_history_lines: Vec<crate::terminal_hyperlinks::HyperlinkLine>,
@@ -742,7 +745,10 @@ impl App {
         event: TuiEvent,
     ) -> Result<AppRunControl> {
         let screen_size = tui.screen_size_for_event(&event)?;
-        if !matches!(&event, TuiEvent::Key(_) | TuiEvent::Paste(_)) {
+        if !matches!(
+            &event,
+            TuiEvent::Key(_) | TuiEvent::Mouse(_) | TuiEvent::Paste(_)
+        ) {
             self.expire_pending_key_chord();
             self.handle_draw_pre_render(tui, screen_size)?;
         }
@@ -763,7 +769,17 @@ impl App {
         } else {
             match event {
                 TuiEvent::Key(key_event) => {
-                    self.handle_key_event(tui, app_server, key_event).await;
+                    if self.fullscreen_enabled() && self.handle_fullscreen_key_event(key_event) {
+                        tui.frame_requester().schedule_frame();
+                    } else {
+                        self.handle_key_event(tui, app_server, key_event).await;
+                    }
+                }
+                TuiEvent::Mouse(mouse_event) => {
+                    if self.fullscreen_enabled() && self.handle_fullscreen_mouse_event(mouse_event)
+                    {
+                        tui.frame_requester().schedule_frame();
+                    }
                 }
                 TuiEvent::Paste(pasted) => {
                     // Pasted text may contain CRLF pairs or bare CRs (e.g., from iTerm2),
@@ -776,7 +792,11 @@ impl App {
                 }
                 TuiEvent::Draw | TuiEvent::Resume | TuiEvent::Resize(_) => {
                     if self.backtrack_render_pending {
-                        self.rebuild_transcript_after_backtrack(tui, screen_size.into())?;
+                        if self.fullscreen_enabled() {
+                            self.reset_fullscreen_viewport();
+                        } else {
+                            self.rebuild_transcript_after_backtrack(tui, screen_size.into())?;
+                        }
                         self.backtrack_render_pending = false;
                     }
                     self.chat_widget.maybe_post_pending_notification(tui);
@@ -854,6 +874,9 @@ impl App {
         {
             self.schedule_immediate_resize_reflow(tui);
             self.maybe_run_resize_reflow(tui, screen_size)?;
+        }
+        if self.fullscreen_enabled() && !dashboard_visible {
+            return self.render_fullscreen_chat_frame(tui, screen_size);
         }
         self.with_chat_widget_frame(screen_size.width, |desired_height, chat_widget| {
             let desired_height = if dashboard_visible {

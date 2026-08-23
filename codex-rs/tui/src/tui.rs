@@ -19,10 +19,13 @@ use crossterm::SynchronizedUpdate;
 use crossterm::cursor::SetCursorStyle;
 use crossterm::event::DisableBracketedPaste;
 use crossterm::event::DisableFocusChange;
+use crossterm::event::DisableMouseCapture;
 use crossterm::event::EnableBracketedPaste;
 #[cfg(not(windows))]
 use crossterm::event::EnableFocusChange;
+use crossterm::event::EnableMouseCapture;
 use crossterm::event::KeyEvent;
+use crossterm::event::MouseEvent;
 use crossterm::terminal::EnterAlternateScreen;
 use crossterm::terminal::LeaveAlternateScreen;
 #[cfg(not(unix))]
@@ -315,6 +318,7 @@ fn restore_common(
     if let Err(err) = execute!(stdout(), DisableBracketedPaste) {
         first_error.get_or_insert(err);
     }
+    let _ = execute!(stdout(), DisableMouseCapture, LeaveAlternateScreen);
     let _ = execute!(stdout(), DisableFocusChange);
     if matches!(raw_mode_restore, RawModeRestore::Disable)
         && let Err(err) = disable_raw_mode()
@@ -560,6 +564,8 @@ fn set_panic_hook() {
 pub enum TuiEvent {
     /// A terminal key event after focus, paste, and protocol bookkeeping has been handled.
     Key(KeyEvent),
+    /// A terminal mouse event. Mouse reporting is enabled only while a view requests it.
+    Mouse(MouseEvent),
     /// A bracketed paste payload normalized by the app layer before it reaches the composer.
     Paste(String),
     /// A terminal size notification and its reported dimensions.
@@ -586,6 +592,8 @@ pub struct Tui {
     ambient_pet_image_state: crate::pets::PetImageRenderState,
     pet_picker_preview_image_state: crate::pets::PetImageRenderState,
     alt_saved_viewport: Option<ratatui::layout::Rect>,
+    alt_screen_depth: u16,
+    mouse_capture_active: bool,
     #[cfg(unix)]
     suspend_context: SuspendContext,
     // True when overlay alt-screen UI is active
@@ -643,6 +651,8 @@ impl Tui {
             ambient_pet_image_state: crate::pets::PetImageRenderState::default(),
             pet_picker_preview_image_state: crate::pets::PetImageRenderState::default(),
             alt_saved_viewport: None,
+            alt_screen_depth: 0,
+            mouse_capture_active: false,
             #[cfg(unix)]
             suspend_context: SuspendContext::new(),
             alt_screen_active: Arc::new(AtomicBool::new(false)),
@@ -659,6 +669,10 @@ impl Tui {
     /// Set whether alternate screen is enabled. When false, enter_alt_screen() becomes a no-op.
     pub fn set_alt_screen_enabled(&mut self, enabled: bool) {
         self.alt_screen_enabled = enabled;
+    }
+
+    pub(crate) fn is_alt_screen_enabled(&self) -> bool {
+        self.alt_screen_enabled
     }
 
     pub fn set_notification_settings(
@@ -729,8 +743,10 @@ impl Tui {
         self.pause_events();
 
         // Leave alt screen if active to avoid conflicts with external program `f`.
-        let was_alt_screen = self.is_alt_screen_active();
-        if was_alt_screen {
+        let alt_screen_depth = self.alt_screen_depth;
+        let mouse_capture_active = self.mouse_capture_active;
+        if alt_screen_depth > 0 {
+            self.alt_screen_depth = 1;
             let _ = self.leave_alt_screen();
         }
 
@@ -752,8 +768,12 @@ impl Tui {
         // After the external program `f` finishes, reset terminal state and flush any buffered keypresses.
         flush_terminal_input_buffer();
 
-        if was_alt_screen {
+        if alt_screen_depth > 0 {
             let _ = self.enter_alt_screen();
+            self.alt_screen_depth = alt_screen_depth;
+            if mouse_capture_active {
+                let _ = self.set_mouse_capture_enabled(/*enabled*/ true);
+            }
         }
 
         self.resume_events();
@@ -813,6 +833,10 @@ impl Tui {
         if !self.alt_screen_enabled {
             return Ok(());
         }
+        if self.alt_screen_depth > 0 {
+            self.alt_screen_depth = self.alt_screen_depth.saturating_add(1);
+            return Ok(());
+        }
         let _ = execute!(self.terminal.backend_mut(), EnterAlternateScreen);
         // Enable "alternate scroll" so terminals may translate wheel to arrows
         let _ = execute!(self.terminal.backend_mut(), EnableAlternateScroll);
@@ -828,14 +852,20 @@ impl Tui {
             let _ = self.terminal.clear();
         }
         self.alt_screen_active.store(true, Ordering::Relaxed);
+        self.alt_screen_depth = 1;
         Ok(())
     }
 
     /// Leave alternate screen and restore the previously saved inline viewport, if any.
     pub fn leave_alt_screen(&mut self) -> Result<()> {
-        if !self.alt_screen_enabled {
+        if !self.alt_screen_enabled || self.alt_screen_depth == 0 {
             return Ok(());
         }
+        self.alt_screen_depth -= 1;
+        if self.alt_screen_depth > 0 {
+            return Ok(());
+        }
+        let mouse_result = self.set_mouse_capture_enabled(/*enabled*/ false);
         // Disable alternate scroll when leaving alt-screen
         let _ = execute!(self.terminal.backend_mut(), DisableAlternateScroll);
         let _ = execute!(self.terminal.backend_mut(), LeaveAlternateScreen);
@@ -843,6 +873,20 @@ impl Tui {
             self.terminal.set_viewport_area(saved);
         }
         self.alt_screen_active.store(false, Ordering::Relaxed);
+        mouse_result
+    }
+
+    /// Enable or disable terminal mouse reporting for the active full-screen view.
+    pub(crate) fn set_mouse_capture_enabled(&mut self, enabled: bool) -> Result<()> {
+        if self.mouse_capture_active == enabled {
+            return Ok(());
+        }
+        if enabled {
+            execute!(self.terminal.backend_mut(), EnableMouseCapture)?;
+        } else {
+            execute!(self.terminal.backend_mut(), DisableMouseCapture)?;
+        }
+        self.mouse_capture_active = enabled;
         Ok(())
     }
 

@@ -79,15 +79,17 @@ impl ChatWidget {
                 })),
             );
         }
-        flex.push(
-            /*flex*/ 0,
-            self.bottom_pane
-                .as_renderable_with_composer_right_reserve(active_cell_right_reserve)
-                .inset(Insets::tlbr(
-                    /*top*/ 1, /*left*/ 0, /*bottom*/ 0, /*right*/ 0,
-                )),
-        );
+        flex.push(/*flex*/ 0, self.fullscreen_bottom_renderable());
         RenderableItem::Owned(Box::new(flex))
+    }
+
+    pub(crate) fn fullscreen_bottom_renderable(&self) -> RenderableItem<'_> {
+        let active_cell_right_reserve = self.ambient_pet_wrap_reserved_cols();
+        self.bottom_pane
+            .as_renderable_with_composer_right_reserve(active_cell_right_reserve)
+            .inset(Insets::tlbr(
+                /*top*/ 1, /*left*/ 0, /*bottom*/ 0, /*right*/ 0,
+            ))
     }
 
     pub(crate) fn note_rendered_width(&self, width: u16) {
