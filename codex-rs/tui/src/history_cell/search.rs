@@ -2,6 +2,9 @@
 
 use super::*;
 
+#[path = "search_fullscreen.rs"]
+mod fullscreen;
+
 fn web_search_header(completed: bool) -> &'static str {
     if completed {
         "Searched the web"
@@ -85,6 +88,10 @@ impl WebSearchCell {
     pub(crate) fn complete(&mut self) {
         self.completed = true;
     }
+
+    pub(super) fn detail(&self) -> String {
+        web_search_detail(self.action.as_ref(), &self.query)
+    }
 }
 
 impl HistoryCell for WebSearchCell {
@@ -119,6 +126,10 @@ impl HistoryCell for WebSearchCell {
             let separator = if self.completed { " for " } else { " " };
             vec![Line::from(format!("{header}{separator}{detail}"))]
         }
+    }
+
+    fn fullscreen_output_block(&self) -> Option<&dyn FullscreenOutputBlock> {
+        Some(self)
     }
 }
 

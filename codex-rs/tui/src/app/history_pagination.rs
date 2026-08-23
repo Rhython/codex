@@ -175,7 +175,7 @@ impl App {
                         .saturating_sub(removed_visible_users);
                 }
                 for index in hidden_transcript_indices {
-                    self.transcript_cells.remove(index);
+                    self.remove_transcript_cell(index);
                 }
                 if let Some(Overlay::Transcript(overlay)) = self.overlay.as_mut() {
                     overlay.replace_cells(self.transcript_cells.clone());
@@ -218,14 +218,21 @@ impl App {
         }
         self.scrollback_has_older_history = app_server.has_older_history(thread_id);
         let mut continue_to_start = false;
-        if let Some(Overlay::Transcript(overlay)) = self.overlay.as_mut() {
-            let index = overlay.prepend(cells.clone(), width);
-            self.transcript_cells.splice(index..index, cells);
-            let previous_state = overlay.set_history_state(if self.scrollback_has_older_history {
-                TranscriptHistoryState::Partial
-            } else {
-                TranscriptHistoryState::Complete
-            });
+        if matches!(self.overlay.as_ref(), Some(Overlay::Transcript(_))) {
+            let (index, previous_state) = {
+                let Some(Overlay::Transcript(overlay)) = self.overlay.as_mut() else {
+                    unreachable!("transcript overlay checked above");
+                };
+                let index = overlay.prepend(cells.clone(), width);
+                let previous_state =
+                    overlay.set_history_state(if self.scrollback_has_older_history {
+                        TranscriptHistoryState::Partial
+                    } else {
+                        TranscriptHistoryState::Complete
+                    });
+                (index, previous_state)
+            };
+            self.insert_transcript_cells(index, cells);
             continue_to_start = previous_state == TranscriptHistoryState::LoadingBeginning
                 && self.scrollback_has_older_history;
         } else {
@@ -234,7 +241,7 @@ impl App {
                 .iter()
                 .rposition(|cell| cell.as_any().is::<SessionInfoCell>())
                 .map_or(/*default*/ 0, |index| index.saturating_add(/*rhs*/ 1));
-            self.transcript_cells.splice(index..index, cells);
+            self.insert_transcript_cells(index, cells);
             let wrap_width = self.chat_widget.history_wrap_width(width);
             let rendered_rows = self
                 .render_transcript_lines_for_reflow(wrap_width)

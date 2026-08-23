@@ -39,7 +39,7 @@ impl App {
             if let Some(Overlay::Transcript(t)) = &mut self.overlay {
                 t.insert_cell(cell.clone());
             }
-            self.transcript_cells.push(cell);
+            self.push_transcript_cell(cell);
         }
 
         // Walk backward to find the contiguous run of streaming AgentMessageCells that
@@ -61,8 +61,7 @@ impl App {
                     inline_visualization_context,
                 ),
             );
-            self.transcript_cells
-                .splice(start..end, std::iter::once(consolidated.clone()));
+            self.consolidate_transcript_cells(start..end, consolidated.clone());
 
             if let Some(Overlay::Transcript(t)) = &mut self.overlay {
                 t.consolidate_cells(start..end, consolidated.clone());

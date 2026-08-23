@@ -10,7 +10,9 @@
 //! 3. Visible quiet successes linger briefly so they do not disappear in the same frame they were
 //!    first drawn.
 //! 4. Completed runs only persist when they have output or a non-success status.
+use super::FullscreenOutputBlock;
 use super::HistoryCell;
+use super::OutputBlockLifecycle;
 use super::plain_lines;
 use crate::line_truncation::truncate_line_with_ellipsis_if_overflow;
 use crate::motion::MotionMode;
@@ -37,9 +39,9 @@ use std::time::Instant;
 #[derive(Debug)]
 pub(crate) struct HookCell {
     /// Hook runs that are active, lingering, or have persistent output to render.
-    runs: Vec<HookRunCell>,
+    pub(super) runs: Vec<HookRunCell>,
     /// Mirrors the global animation setting so transcript rendering and viewport rendering agree.
-    animations_enabled: bool,
+    pub(super) animations_enabled: bool,
 }
 
 /// Minimum runtime before a hook is allowed to draw.
@@ -58,19 +60,19 @@ const HOOK_OUTPUT_BODY_INDENT: &str = "    ";
 const HOOK_CONTEXT_MAX_DISPLAY_ROWS: usize = 3;
 
 #[derive(Debug)]
-struct HookRunCell {
+pub(super) struct HookRunCell {
     /// Stable protocol id used to match begin/end updates for the same hook invocation.
-    id: String,
+    pub(super) id: String,
     /// Hook event kind, kept outside `state` so a begin update can refresh metadata in place.
-    event_name: HookEventName,
+    pub(super) event_name: HookEventName,
     /// Optional hook-supplied detail shown next to the running header.
-    status_message: Option<String>,
+    pub(super) status_message: Option<String>,
     /// Rendering lifecycle for this run.
-    state: HookRunState,
+    pub(super) state: HookRunState,
 }
 
 #[derive(Debug)]
-enum HookRunState {
+pub(super) enum HookRunState {
     /// A newly-started run that is active but deliberately hidden until `reveal_deadline`.
     PendingReveal {
         /// The original start time, used for spinner phase and grouping once revealed.
@@ -143,6 +145,51 @@ impl HookCell {
 
     pub(crate) fn is_empty(&self) -> bool {
         self.runs.is_empty()
+    }
+
+    pub(super) fn fullscreen_block_key(&self) -> Option<&str> {
+        self.runs.first().map(|run| run.id.as_str())
+    }
+
+    pub(super) fn fullscreen_run_count(&self) -> usize {
+        self.runs.len()
+    }
+
+    pub(super) fn fullscreen_lifecycle(&self) -> OutputBlockLifecycle {
+        if self.runs.iter().any(|run| {
+            matches!(
+                run.state,
+                HookRunState::PendingReveal { .. }
+                    | HookRunState::VisibleRunning { .. }
+                    | HookRunState::QuietLinger { .. }
+            )
+        }) {
+            return OutputBlockLifecycle::Running;
+        }
+        if self.runs.iter().any(|run| {
+            matches!(
+                run.state,
+                HookRunState::Completed {
+                    status: HookRunStatus::Stopped,
+                    ..
+                }
+            )
+        }) {
+            return OutputBlockLifecycle::Stopped;
+        }
+        if self.runs.iter().any(|run| {
+            matches!(
+                run.state,
+                HookRunState::Completed {
+                    status: HookRunStatus::Blocked | HookRunStatus::Failed,
+                    ..
+                }
+            )
+        }) {
+            OutputBlockLifecycle::Failed { exit_code: None }
+        } else {
+            OutputBlockLifecycle::Succeeded
+        }
     }
 
     /// Returns true while any run can still change due to an end event or timer.
@@ -362,6 +409,11 @@ impl HistoryCell for HookCell {
 
     fn raw_lines(&self) -> Vec<Line<'static>> {
         plain_lines(self.output_lines(u16::MAX, /*render_full_context*/ true))
+    }
+
+    fn fullscreen_output_block(&self) -> Option<&dyn FullscreenOutputBlock> {
+        self.fullscreen_block_key()
+            .map(|_| self as &dyn FullscreenOutputBlock)
     }
 
     /// Produces a coarse cache key for transcript overlays while hook animations are active.
@@ -601,7 +653,7 @@ impl HookRunState {
     }
 
     /// Returns true when this run contributes at least one line to the current render.
-    fn should_render(&self) -> bool {
+    pub(super) fn should_render(&self) -> bool {
         match self {
             HookRunState::VisibleRunning { .. }
             | HookRunState::QuietLinger { .. }
@@ -625,7 +677,7 @@ impl HookRunState {
     /// Returns the original start time for active states.
     ///
     /// Completed runs no longer animate, so they intentionally have no start time.
-    fn start_time(&self) -> Option<Instant> {
+    pub(super) fn start_time(&self) -> Option<Instant> {
         match self {
             HookRunState::PendingReveal { start_time, .. }
             | HookRunState::VisibleRunning { start_time, .. }
@@ -635,7 +687,7 @@ impl HookRunState {
     }
 
     /// Returns true when the run should be treated as an in-progress row.
-    fn is_running_visible(&self) -> bool {
+    pub(super) fn is_running_visible(&self) -> bool {
         matches!(
             self,
             HookRunState::VisibleRunning { .. } | HookRunState::QuietLinger { .. }
@@ -748,7 +800,7 @@ fn push_running_hook_group(
 }
 
 /// Emits the animated or static header used by all running hook rows.
-fn push_running_hook_header(
+pub(super) fn push_running_hook_header(
     lines: &mut Vec<Line<'static>>,
     hook_text: &str,
     start_time: Option<Instant>,
@@ -784,7 +836,7 @@ fn push_hook_line_separator(lines: &mut Vec<Line<'static>>) {
 }
 
 /// Combines optional instants while preserving the earliest known start time.
-fn earliest_instant(left: Option<Instant>, right: Option<Instant>) -> Option<Instant> {
+pub(super) fn earliest_instant(left: Option<Instant>, right: Option<Instant>) -> Option<Instant> {
     match (left, right) {
         (Some(left), Some(right)) => Some(left.min(right)),
         (Some(left), None) => Some(left),
@@ -806,7 +858,10 @@ fn hook_run_is_quiet_success(run: &HookRunSummary) -> bool {
     run.status == HookRunStatus::Completed && run.entries.is_empty()
 }
 
-fn hook_completed_bullet(status: HookRunStatus, entries: &[HookOutputEntry]) -> Span<'static> {
+pub(super) fn hook_completed_bullet(
+    status: HookRunStatus,
+    entries: &[HookOutputEntry],
+) -> Span<'static> {
     match status {
         HookRunStatus::Completed => {
             if entries
@@ -823,7 +878,7 @@ fn hook_completed_bullet(status: HookRunStatus, entries: &[HookOutputEntry]) -> 
     }
 }
 
-fn hook_output_prefix(kind: HookOutputEntryKind) -> &'static str {
+pub(super) fn hook_output_prefix(kind: HookOutputEntryKind) -> &'static str {
     match kind {
         HookOutputEntryKind::Warning => "warning: ",
         HookOutputEntryKind::Stop => "stop: ",
@@ -833,7 +888,7 @@ fn hook_output_prefix(kind: HookOutputEntryKind) -> &'static str {
     }
 }
 
-fn hook_event_label(event_name: HookEventName) -> &'static str {
+pub(super) fn hook_event_label(event_name: HookEventName) -> &'static str {
     match event_name {
         HookEventName::PreToolUse => "PreToolUse",
         HookEventName::PermissionRequest => "PermissionRequest",

@@ -26,7 +26,6 @@ use crossterm::event::EnableFocusChange;
 use crossterm::event::EnableMouseCapture;
 use crossterm::event::KeyEvent;
 use crossterm::event::MouseEvent;
-use crossterm::terminal::EnterAlternateScreen;
 use crossterm::terminal::LeaveAlternateScreen;
 #[cfg(not(unix))]
 use crossterm::terminal::supports_keyboard_enhancement;
@@ -49,6 +48,7 @@ pub(crate) use self::input_boundary::discard_pending_terminal_input;
 #[cfg(all(test, unix))]
 use self::input_boundary::terminal_input_is_readable;
 use crate::custom_terminal;
+use crate::custom_terminal::RepaintMode;
 use crate::custom_terminal::Terminal as CustomTerminal;
 use crate::insert_history::HistoryLineWrapPolicy;
 use crate::notifications::DesktopNotificationBackend;
@@ -63,7 +63,9 @@ use crate::tui::screen_size::ScreenSizePolicy;
 use crate::tui::scrollback::ScrollbackStrategy;
 use codex_config::types::NotificationCondition;
 use codex_config::types::NotificationMethod;
+use codex_protocol::config_types::TuiFullscreenRepaintMode;
 
+mod alt_screen;
 mod event_stream;
 mod frame_rate_limiter;
 mod frame_requester;
@@ -77,6 +79,7 @@ mod scrollback;
 #[cfg(all(test, unix))]
 #[path = "tui_startup_tests.rs"]
 mod startup_tests;
+mod synchronized_update;
 mod terminal_stderr;
 #[cfg(test)]
 pub(crate) mod test_support;
@@ -580,6 +583,8 @@ pub enum TuiEvent {
     /// The app refreshes terminal geometry for this draw because resize events are not delivered
     /// while the process is suspended.
     Resume,
+    /// The terminal window lost focus; gesture owners must cancel pending pointer state.
+    FocusLost,
 }
 
 pub struct Tui {
@@ -671,6 +676,18 @@ impl Tui {
         self.alt_screen_enabled = enabled;
     }
 
+    /// Apply the configured terminal commit strategy for fullscreen draws.
+    pub(crate) fn set_fullscreen_repaint_mode(&mut self, mode: TuiFullscreenRepaintMode) {
+        let repaint_mode = match mode {
+            TuiFullscreenRepaintMode::Auto | TuiFullscreenRepaintMode::Incremental => {
+                RepaintMode::Incremental
+            }
+            TuiFullscreenRepaintMode::Full => RepaintMode::Full,
+        };
+        self.terminal.set_repaint_mode(repaint_mode);
+        self.frame_requester.schedule_frame();
+    }
+
     pub(crate) fn is_alt_screen_enabled(&self) -> bool {
         self.alt_screen_enabled
     }
@@ -734,7 +751,7 @@ impl Tui {
     /// This pauses crossterm's stdin polling by dropping the underlying event stream, restores
     /// terminal modes and stderr while keeping raw mode enabled, then re-applies Codex TUI modes
     /// and stderr suppression before resuming events.
-    pub async fn with_restored<R, F, Fut>(&mut self, f: F) -> R
+    pub async fn with_restored<R, F, Fut>(&mut self, f: F) -> io::Result<R>
     where
         F: FnOnce() -> Fut,
         Fut: Future<Output = R>,
@@ -745,13 +762,58 @@ impl Tui {
         // Leave alt screen if active to avoid conflicts with external program `f`.
         let alt_screen_depth = self.alt_screen_depth;
         let mouse_capture_active = self.mouse_capture_active;
+        let inline_viewport = self.alt_saved_viewport;
+        let mut transactional_leave_error = None;
         if alt_screen_depth > 0 {
             self.alt_screen_depth = 1;
-            let _ = self.leave_alt_screen();
+            if let Err(err) = self.leave_alt_screen() {
+                transactional_leave_error = Some(err);
+            }
         }
 
         if let Err(err) = restore_keep_raw() {
-            tracing::warn!("failed to restore terminal modes before external program: {err}");
+            if let Some(leave_err) = transactional_leave_error {
+                tracing::warn!(
+                    error = %leave_err,
+                    "transactional alt-screen leave failed before forced restore"
+                );
+            }
+            // The forced restore may have written LeaveAlternateScreen before its failure was
+            // reported. Normalize to inactive bookkeeping, then issue a real Enter so returning
+            // this error never leaves fullscreen config paired with stale active state.
+            alt_screen::synchronize_after_forced_restore(
+                &mut self.terminal,
+                inline_viewport,
+                &mut self.alt_saved_viewport,
+                &mut self.alt_screen_depth,
+                &mut self.mouse_capture_active,
+                &self.alt_screen_active,
+            );
+            if let Err(reenter_err) =
+                self.restore_alt_screen_after_external(alt_screen_depth, mouse_capture_active)
+            {
+                tracing::warn!(
+                    error = %reenter_err,
+                    "failed to restore alternate screen after forced restore failure"
+                );
+            }
+            self.resume_events();
+            self.schedule_screen_size_recheck(Duration::ZERO);
+            return Err(err);
+        }
+        alt_screen::synchronize_after_forced_restore(
+            &mut self.terminal,
+            inline_viewport,
+            &mut self.alt_saved_viewport,
+            &mut self.alt_screen_depth,
+            &mut self.mouse_capture_active,
+            &self.alt_screen_active,
+        );
+        if let Some(err) = transactional_leave_error {
+            tracing::warn!(
+                error = %err,
+                "transactional alt-screen leave failed; forced restore recovered inline state"
+            );
         }
         if let Err(err) = terminal_stderr::pause() {
             tracing::warn!("failed to restore terminal stderr before external program: {err}");
@@ -759,26 +821,49 @@ impl Tui {
 
         let output = f().await;
 
+        let mut recovery_error = None;
         if let Err(err) = terminal_stderr::resume() {
             tracing::warn!("failed to suppress terminal stderr after external program: {err}");
+            recovery_error = Some(err);
         }
         if let Err(err) = set_modes() {
             tracing::warn!("failed to re-enable terminal modes after external program: {err}");
+            recovery_error.get_or_insert(err);
         }
         // After the external program `f` finishes, reset terminal state and flush any buffered keypresses.
         flush_terminal_input_buffer();
 
-        if alt_screen_depth > 0 {
-            let _ = self.enter_alt_screen();
-            self.alt_screen_depth = alt_screen_depth;
-            if mouse_capture_active {
-                let _ = self.set_mouse_capture_enabled(/*enabled*/ true);
-            }
+        if let Err(err) =
+            self.restore_alt_screen_after_external(alt_screen_depth, mouse_capture_active)
+        {
+            recovery_error.get_or_insert(err);
         }
 
         self.resume_events();
         self.schedule_screen_size_recheck(Duration::ZERO);
-        output
+        match recovery_error {
+            Some(err) => Err(err),
+            None => Ok(output),
+        }
+    }
+
+    fn restore_alt_screen_after_external(
+        &mut self,
+        alt_screen_depth: u16,
+        mouse_capture_active: bool,
+    ) -> Result<()> {
+        if alt_screen_depth == 0 {
+            return Ok(());
+        }
+        let enter_result = self.enter_alt_screen();
+        if self.is_alt_screen_active() {
+            self.alt_screen_depth = alt_screen_depth;
+        }
+        enter_result?;
+        if mouse_capture_active {
+            self.set_mouse_capture_enabled(/*enabled*/ true)?;
+        }
+        Ok(())
     }
 
     /// Emit a desktop notification now if the terminal is unfocused.
@@ -837,20 +922,22 @@ impl Tui {
             self.alt_screen_depth = self.alt_screen_depth.saturating_add(1);
             return Ok(());
         }
-        let _ = execute!(self.terminal.backend_mut(), EnterAlternateScreen);
-        // Enable "alternate scroll" so terminals may translate wheel to arrows
-        let _ = execute!(self.terminal.backend_mut(), EnableAlternateScroll);
-        if let Ok(size) = self.terminal.size() {
-            self.alt_saved_viewport = Some(self.terminal.viewport_area);
-            self.terminal.resize(size)?;
-            self.terminal.set_viewport_area(ratatui::layout::Rect::new(
-                0,
-                0,
-                size.width,
-                size.height,
-            ));
-            let _ = self.terminal.clear();
+        let saved_viewport = self.terminal.viewport_area;
+        if let Err(err) =
+            alt_screen::enter_alt_screen_transaction(&mut self.terminal, saved_viewport)
+        {
+            if err.ownership_retained() {
+                self.alt_saved_viewport = Some(saved_viewport);
+                self.alt_screen_active.store(true, Ordering::Relaxed);
+                self.alt_screen_depth = 1;
+            } else {
+                self.alt_saved_viewport = None;
+                self.alt_screen_active.store(false, Ordering::Relaxed);
+                self.alt_screen_depth = 0;
+            }
+            return Err(err.into_source());
         }
+        self.alt_saved_viewport = Some(saved_viewport);
         self.alt_screen_active.store(true, Ordering::Relaxed);
         self.alt_screen_depth = 1;
         Ok(())
@@ -861,19 +948,22 @@ impl Tui {
         if !self.alt_screen_enabled || self.alt_screen_depth == 0 {
             return Ok(());
         }
-        self.alt_screen_depth -= 1;
-        if self.alt_screen_depth > 0 {
+        if self.alt_screen_depth > 1 {
+            self.alt_screen_depth -= 1;
             return Ok(());
         }
-        let mouse_result = self.set_mouse_capture_enabled(/*enabled*/ false);
-        // Disable alternate scroll when leaving alt-screen
-        let _ = execute!(self.terminal.backend_mut(), DisableAlternateScroll);
-        let _ = execute!(self.terminal.backend_mut(), LeaveAlternateScreen);
+
+        alt_screen::leave_alt_screen_transaction(
+            &mut self.terminal,
+            &mut self.mouse_capture_active,
+        )?;
+
+        self.alt_screen_depth = 0;
         if let Some(saved) = self.alt_saved_viewport.take() {
             self.terminal.set_viewport_area(saved);
         }
         self.alt_screen_active.store(false, Ordering::Relaxed);
-        mouse_result
+        Ok(())
     }
 
     /// Enable or disable terminal mouse reporting for the active full-screen view.
@@ -881,13 +971,12 @@ impl Tui {
         if self.mouse_capture_active == enabled {
             return Ok(());
         }
-        if enabled {
-            execute!(self.terminal.backend_mut(), EnableMouseCapture)?;
+        let result = if enabled {
+            execute!(self.terminal.backend_mut(), EnableMouseCapture)
         } else {
-            execute!(self.terminal.backend_mut(), DisableMouseCapture)?;
-        }
-        self.mouse_capture_active = enabled;
-        Ok(())
+            execute!(self.terminal.backend_mut(), DisableMouseCapture)
+        };
+        alt_screen::finish_mouse_capture_update(&mut self.mouse_capture_active, enabled, result)
     }
 
     pub fn insert_history_lines(&mut self, lines: Vec<Line<'static>>) {
@@ -1014,7 +1103,7 @@ impl Tui {
 
         ensure_virtual_terminal_processing()?;
 
-        stdout().sync_update(|_| {
+        let result = stdout().sync_update(|_| {
             #[cfg(unix)]
             if let Some(prepared) = prepared_resume.take() {
                 prepared.apply(&mut self.terminal, screen_size)?;
@@ -1070,7 +1159,8 @@ impl Tui {
             terminal.draw_with_size(screen_size, |frame| {
                 draw_fn(frame);
             })
-        })?
+        });
+        synchronized_update::finish_synchronized_update(&mut self.terminal, result)?
     }
 
     pub fn draw_ambient_pet_image(
@@ -1083,13 +1173,14 @@ impl Tui {
 
         let terminal = &mut self.terminal;
         let state = &mut self.ambient_pet_image_state;
-        stdout().sync_update(|_| {
+        let result = stdout().sync_update(|_| {
             match crate::pets::render_ambient_pet_image(terminal.backend_mut(), state, request) {
                 Ok(()) => Ok(Ok(())),
                 Err(crate::pets::PetImageRenderError::Terminal(err)) => Err(err),
                 Err(err @ crate::pets::PetImageRenderError::Asset(_)) => Ok(Err(err)),
             }
-        })??
+        });
+        synchronized_update::finish_synchronized_update(&mut self.terminal, result)??
     }
 
     pub fn draw_pet_picker_preview_image(
@@ -1102,7 +1193,7 @@ impl Tui {
 
         let terminal = &mut self.terminal;
         let state = &mut self.pet_picker_preview_image_state;
-        stdout().sync_update(|_| {
+        let result = stdout().sync_update(|_| {
             match crate::pets::render_pet_picker_preview_image(
                 terminal.backend_mut(),
                 state,
@@ -1112,7 +1203,8 @@ impl Tui {
                 Err(crate::pets::PetImageRenderError::Terminal(err)) => Err(err),
                 Err(err @ crate::pets::PetImageRenderError::Asset(_)) => Ok(Err(err)),
             }
-        })??
+        });
+        synchronized_update::finish_synchronized_update(&mut self.terminal, result)??
     }
 
     pub fn clear_ambient_pet_image(
@@ -1149,7 +1241,7 @@ impl Tui {
 
         ensure_virtual_terminal_processing()?;
 
-        stdout().sync_update(|_| {
+        let result = stdout().sync_update(|_| {
             #[cfg(unix)]
             if let Some(prepared) = prepared_resume.take() {
                 prepared.apply(&mut self.terminal, screen_size)?;
@@ -1194,7 +1286,8 @@ impl Tui {
             terminal.draw_with_size(screen_size, |frame| {
                 draw_fn(frame);
             })
-        })?
+        });
+        synchronized_update::finish_synchronized_update(&mut self.terminal, result)?
     }
 
     fn pending_viewport_area(&mut self, screen_size: Size) -> Result<Option<Rect>> {

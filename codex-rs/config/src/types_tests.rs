@@ -2,6 +2,13 @@ use super::*;
 use pretty_assertions::assert_eq;
 
 #[test]
+fn tui_rust_default_matches_empty_toml() {
+    let deserialized: Tui = toml::from_str("").expect("empty TUI config should deserialize");
+
+    assert_eq!(Tui::default(), deserialized);
+}
+
+#[test]
 fn deserialize_skill_config_with_name_selector() {
     let cfg: SkillConfig = toml::from_str(
         r#"

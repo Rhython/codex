@@ -1,0 +1,318 @@
+//! Fullscreen-only, viewport-lazy transcript projection.
+//!
+//! Source history remains linear for inline scrollback, detailed transcript review, and export.
+//! This module derives compact fullscreen layout from cheap heights, then materializes lines only
+//! for items intersecting the visible viewport.
+
+use std::collections::HashMap;
+
+use codex_protocol::ThreadId;
+use ratatui::style::Stylize;
+use ratatui::text::Line;
+
+use super::fullscreen_output_blocks::FullscreenOutputBlocksState;
+use super::fullscreen_output_blocks::ResolvedBlockPresentation;
+use super::fullscreen_viewport::FullscreenItemId;
+use super::fullscreen_viewport::FullscreenLayoutIndex;
+use super::fullscreen_viewport::FullscreenLayoutItem;
+use crate::history_cell::FullscreenOutputBlock;
+use crate::history_cell::FullscreenOutputBlockMeta;
+use crate::history_cell::HistoryCell;
+use crate::history_cell::HistoryRenderMode;
+use crate::history_cell::OutputBlockDisclosure;
+use crate::history_cell::OutputBlockId;
+use crate::history_cell::OutputBlockKey;
+use crate::history_cell::TranscriptEntryId;
+
+const RUNNING_PREVIEW_LINES: usize = 2;
+const ERROR_PREVIEW_LINES: usize = 3;
+
+#[derive(Clone, Debug)]
+pub(super) struct ProjectedOutputBlock {
+    pub(super) id: OutputBlockId,
+    pub(super) meta: FullscreenOutputBlockMeta,
+    pub(super) header_row: usize,
+}
+
+pub(super) struct FullscreenTranscriptProjection<'a> {
+    items: Vec<ProjectedItem<'a>>,
+    pub(super) layout: FullscreenLayoutIndex,
+    pub(super) output_blocks: Vec<ProjectedOutputBlock>,
+    pub(super) ordered_output_keys: Vec<OutputBlockKey>,
+    pub(super) total_rows: usize,
+    width: u16,
+    render_mode: HistoryRenderMode,
+}
+
+enum ProjectedSource<'a> {
+    Cell(&'a dyn HistoryCell),
+    Output {
+        block: &'a dyn FullscreenOutputBlock,
+        presentation: ResolvedBlockPresentation,
+        focused: bool,
+    },
+}
+
+struct ProjectedItem<'a> {
+    id: FullscreenItemId,
+    source: ProjectedSource<'a>,
+    separator: usize,
+    content_height: usize,
+    is_output_block: bool,
+    stream_continuation: bool,
+    output: Option<(OutputBlockId, FullscreenOutputBlockMeta)>,
+}
+
+#[allow(clippy::too_many_arguments)]
+pub(super) fn project_fullscreen_transcript<'a>(
+    cells: &'a [std::sync::Arc<dyn HistoryCell>],
+    entry_ids: &[TranscriptEntryId],
+    active_cell: Option<&'a dyn HistoryCell>,
+    active_entry_id: Option<&TranscriptEntryId>,
+    thread_id: Option<ThreadId>,
+    width: u16,
+    render_mode: HistoryRenderMode,
+    output_state: &mut FullscreenOutputBlocksState,
+    mut measure_cell: impl FnMut(&dyn HistoryCell, bool, &TranscriptEntryId) -> usize,
+) -> FullscreenTranscriptProjection<'a> {
+    let mut items = Vec::<ProjectedItem<'a>>::new();
+    let mut output_positions = HashMap::<OutputBlockId, usize>::new();
+
+    for (source_index, (cell, is_active)) in cells
+        .iter()
+        .map(|cell| (cell.as_ref(), false))
+        .chain(active_cell.map(|cell| (cell, true)))
+        .enumerate()
+    {
+        if render_mode == HistoryRenderMode::Rich
+            && let (Some(thread_id), Some(output)) = (thread_id, cell.fullscreen_output_block())
+        {
+            let mut meta = output.meta();
+            let id = OutputBlockId::new(thread_id, meta.key.clone());
+            let presentation = output_state
+                .presentation(&id, &meta)
+                .unwrap_or(ResolvedBlockPresentation::Summary);
+            let focused = output_state.is_focused(&id);
+            let preview_lines = match presentation {
+                ResolvedBlockPresentation::RunningPreview => {
+                    output.preview_line_count(width, RUNNING_PREVIEW_LINES)
+                }
+                ResolvedBlockPresentation::ErrorPreview => {
+                    output.preview_line_count(width, ERROR_PREVIEW_LINES)
+                }
+                ResolvedBlockPresentation::HeaderOnly
+                | ResolvedBlockPresentation::Summary
+                | ResolvedBlockPresentation::Expanded => 0,
+            };
+            if presentation.is_expanded() {
+                meta.available_body_lines = output.body_line_count(width);
+            }
+            let content_height = match presentation {
+                ResolvedBlockPresentation::HeaderOnly | ResolvedBlockPresentation::Summary => 1,
+                ResolvedBlockPresentation::RunningPreview
+                | ResolvedBlockPresentation::ErrorPreview => 1usize.saturating_add(preview_lines),
+                ResolvedBlockPresentation::Expanded => 1usize
+                    .saturating_add(meta.available_body_lines)
+                    .saturating_add(usize::from(meta.permanently_omitted_lines > 0)),
+            };
+            let item = ProjectedItem {
+                id: FullscreenItemId::OutputBlock(id.clone()),
+                source: ProjectedSource::Output {
+                    block: output,
+                    presentation,
+                    focused,
+                },
+                separator: 0,
+                content_height,
+                is_output_block: true,
+                stream_continuation: false,
+                output: Some((id.clone(), meta)),
+            };
+            if let Some(position) = output_positions.get(&id).copied() {
+                items[position] = item;
+            } else {
+                output_positions.insert(id, items.len());
+                items.push(item);
+            }
+            continue;
+        }
+
+        let entry_id = cell
+            .transcript_entry_id()
+            .cloned()
+            .or_else(|| {
+                (!is_active)
+                    .then(|| entry_ids.get(source_index).cloned())
+                    .flatten()
+            })
+            .or_else(|| is_active.then(|| active_entry_id.cloned()).flatten())
+            .unwrap_or_else(|| TranscriptEntryId::Local {
+                thread_id,
+                serial: u64::try_from(source_index)
+                    .unwrap_or(u64::MAX)
+                    .saturating_add(1),
+            });
+        let height = measure_cell(cell, is_active, &entry_id);
+        if height == 0 {
+            continue;
+        }
+        let id = FullscreenItemId::Entry(entry_id);
+        items.push(ProjectedItem {
+            id,
+            source: ProjectedSource::Cell(cell),
+            separator: 0,
+            content_height: height,
+            is_output_block: false,
+            stream_continuation: cell.is_stream_continuation(),
+            output: None,
+        });
+    }
+
+    let mut layout_items = Vec::with_capacity(items.len());
+    let mut output_blocks = Vec::new();
+    let mut ordered_output_keys = Vec::new();
+    let mut total_rows = 0usize;
+    let mut previous_was_output = false;
+    for (index, item) in items.iter_mut().enumerate() {
+        item.separator = usize::from(
+            index > 0
+                && !item.stream_continuation
+                && !(previous_was_output && item.is_output_block),
+        );
+        let header_row = total_rows.saturating_add(item.separator);
+        let height = item.separator.saturating_add(item.content_height);
+        total_rows = total_rows.saturating_add(height);
+        layout_items.push(FullscreenLayoutItem {
+            id: item.id.clone(),
+            height,
+        });
+        if let Some((id, meta)) = &item.output {
+            ordered_output_keys.push(id.key.clone());
+            output_blocks.push(ProjectedOutputBlock {
+                id: id.clone(),
+                meta: meta.clone(),
+                header_row,
+            });
+        }
+        previous_was_output = item.is_output_block;
+    }
+
+    FullscreenTranscriptProjection {
+        items,
+        layout: FullscreenLayoutIndex::new(width, layout_items),
+        output_blocks,
+        ordered_output_keys,
+        total_rows,
+        width,
+        render_mode,
+    }
+}
+
+impl FullscreenTranscriptProjection<'_> {
+    pub(super) fn visible_lines(
+        &self,
+        scroll_top: usize,
+        viewport_height: usize,
+    ) -> Vec<Line<'static>> {
+        let visible_end = scroll_top.saturating_add(viewport_height);
+        let mut lines = Vec::with_capacity(viewport_height);
+        let visible_items = self.layout.visible_item_range(scroll_top, viewport_height);
+        let mut item_start = self
+            .layout
+            .item_start(visible_items.start)
+            .unwrap_or_default();
+        for item in &self.items[visible_items] {
+            let item_height = item.separator.saturating_add(item.content_height);
+            let item_end = item_start.saturating_add(item_height);
+            let local_start = scroll_top.saturating_sub(item_start);
+            let local_end = visible_end.min(item_end).saturating_sub(item_start);
+            if item.separator > 0 && local_start == 0 {
+                lines.push(Line::from(""));
+            }
+            let content_start = local_start.saturating_sub(item.separator);
+            let content_end = local_end.saturating_sub(item.separator);
+            if content_end > content_start {
+                lines.extend(self.item_lines(item, content_start, content_end));
+            }
+            item_start = item_end;
+        }
+        lines.truncate(viewport_height);
+        lines
+    }
+
+    fn item_lines(
+        &self,
+        item: &ProjectedItem<'_>,
+        content_start: usize,
+        content_end: usize,
+    ) -> Vec<Line<'static>> {
+        match &item.source {
+            ProjectedSource::Cell(cell) => {
+                let all = cell.display_lines_for_mode(self.width, self.render_mode);
+                let start = content_start.min(all.len());
+                let end = content_end.min(all.len()).max(start);
+                all[start..end].to_vec()
+            }
+            ProjectedSource::Output {
+                block,
+                presentation,
+                focused,
+            } => {
+                let meta = item.output.as_ref().map(|(_, meta)| meta);
+                let disclosure = if meta.is_none_or(|meta| !meta.can_expand) {
+                    OutputBlockDisclosure::None
+                } else if presentation.is_expanded() {
+                    OutputBlockDisclosure::Expanded
+                } else {
+                    OutputBlockDisclosure::Collapsed
+                };
+                let mut lines = Vec::new();
+                if content_start == 0 {
+                    let header = block.header(self.width, disclosure);
+                    lines.push(if *focused { header.reversed() } else { header });
+                }
+                let body_start = content_start.saturating_sub(1);
+                let body_end = content_end.saturating_sub(1);
+                if body_end > body_start {
+                    match presentation {
+                        ResolvedBlockPresentation::HeaderOnly
+                        | ResolvedBlockPresentation::Summary => {}
+                        ResolvedBlockPresentation::RunningPreview
+                        | ResolvedBlockPresentation::ErrorPreview => {
+                            let preview_limit = match presentation {
+                                ResolvedBlockPresentation::RunningPreview => RUNNING_PREVIEW_LINES,
+                                ResolvedBlockPresentation::ErrorPreview => ERROR_PREVIEW_LINES,
+                                ResolvedBlockPresentation::HeaderOnly
+                                | ResolvedBlockPresentation::Summary
+                                | ResolvedBlockPresentation::Expanded => 0,
+                            };
+                            let preview = block.preview(self.width, preview_limit);
+                            let start = body_start.min(preview.len());
+                            let end = body_end.min(preview.len()).max(start);
+                            lines.extend(preview[start..end].iter().cloned());
+                        }
+                        ResolvedBlockPresentation::Expanded => {
+                            let available = meta.map_or(0, |meta| meta.available_body_lines);
+                            let range_start = body_start.min(available);
+                            let range_end = body_end.min(available).max(range_start);
+                            lines.extend(block.body(self.width, range_start..range_end));
+                            if body_end > available
+                                && body_start <= available
+                                && let Some(omitted) = meta
+                                    .map(|meta| meta.permanently_omitted_lines)
+                                    .filter(|omitted| *omitted > 0)
+                            {
+                                lines.push(format!("… {omitted} lines unavailable").dim().into());
+                            }
+                        }
+                    }
+                }
+                lines
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+#[path = "fullscreen_transcript_projection_tests.rs"]
+mod tests;

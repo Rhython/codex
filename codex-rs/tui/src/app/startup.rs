@@ -445,6 +445,7 @@ See the Codex keymap documentation for supported actions and examples."
         #[cfg(not(debug_assertions))]
         let upgrade_version = crate::updates::get_upgrade_version(&config);
 
+        let fullscreen = fullscreen::FullscreenState::from_config(&config);
         let mut app = Self {
             model_catalog,
             session_telemetry: session_telemetry.clone(),
@@ -466,10 +467,16 @@ See the Codex keymap documentation for supported actions and examples."
             keymap: runtime_keymap,
             key_chord_matcher: KeyChordMatcher::default(),
             transcript_cells: Vec::new(),
+            transcript_entry_ids: Vec::new(),
+            next_transcript_entry_serial: 0,
+            active_transcript_entry: None,
+            transcript_entry_ids_by_thread: HashMap::new(),
+            replay_transcript_entry_ids: VecDeque::new(),
             last_rendered_history_tail: None,
             last_thread_usage_status_cell: None,
             pending_thread_usage_history_refresh: false,
-            fullscreen: fullscreen::FullscreenState::default(),
+            fullscreen,
+            pending_agent_thread_id: None,
             overlay: None,
             deferred_history_lines: Vec::new(),
             has_emitted_history_lines: false,
@@ -661,6 +668,7 @@ See the Codex keymap documentation for supported actions and examples."
         let exit_reason_result = if let Some(exit_reason) = pre_loop_exit_reason {
             Ok(exit_reason)
         } else {
+            let mut deferred_app_events = VecDeque::new();
             loop {
                 // Replay queues history and operations. A buffered closure must not switch
                 // widgets before those app events have been applied.
@@ -674,7 +682,24 @@ See the Codex keymap documentation for supported actions and examples."
                     || (!waiting_for_initial_session_configured
                         && app.has_queued_startup_protected_request());
                 let control = select! {
-                    Some(event) = app_event_rx.recv() => {
+                    Some(event) = async {
+                        if let Some(event) = deferred_app_events.pop_front() {
+                            Some(event)
+                        } else {
+                            app_event_rx.recv().await
+                        }
+                    } => {
+                        let mut event = event;
+                        if matches!(&event, AppEvent::SelectAgentThread(_)) {
+                            while let Ok(next) = app_event_rx.try_recv() {
+                                if matches!(&next, AppEvent::SelectAgentThread(_)) {
+                                    event = next;
+                                } else {
+                                    deferred_app_events.push_back(next);
+                                    break;
+                                }
+                            }
+                        }
                         let is_initial_session_header = matches!(
                             &event,
                             AppEvent::InsertHistoryCell(cell)

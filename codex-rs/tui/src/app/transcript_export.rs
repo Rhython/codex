@@ -1,5 +1,6 @@
 //! Complete, Markdown-preserving conversation exports.
 
+use std::io::Read;
 use std::io::Write;
 use std::path::Path;
 use std::path::PathBuf;
@@ -27,6 +28,7 @@ use crate::history_cell::raw_lines_from_source;
 use crate::legacy_core::config::Config;
 use crate::thread_transcript::RawReasoningVisibility;
 use crate::thread_transcript::thread_items_to_transcript_cells;
+use crate::tui;
 
 impl App {
     pub(super) async fn export_transcript(
@@ -34,24 +36,7 @@ impl App {
         app_server: &mut AppServerSession,
         destination: TranscriptExportDestination,
     ) -> Result<(), String> {
-        let thread_id = self
-            .chat_widget
-            .thread_id()
-            .ok_or_else(|| "No active conversation to export.".to_string())?;
-        let visibility = if self.config.show_raw_agent_reasoning {
-            RawReasoningVisibility::Visible
-        } else {
-            RawReasoningVisibility::Hidden
-        };
-        let cells = load_export_transcript(
-            app_server,
-            thread_id,
-            visibility,
-            Some(&self.config),
-            self.transcript_cells.clone(),
-        )
-        .await?;
-        let markdown = render_markdown_transcript(&cells)?;
+        let markdown = self.complete_transcript_markdown(app_server).await?;
         match destination {
             TranscriptExportDestination::Clipboard => {
                 self.chat_widget.copy_transcript_to_clipboard(&markdown);
@@ -71,6 +56,148 @@ impl App {
         }
         Ok(())
     }
+
+    async fn complete_transcript_markdown(
+        &mut self,
+        app_server: &mut AppServerSession,
+    ) -> Result<String, String> {
+        let thread_id = self
+            .chat_widget
+            .thread_id()
+            .ok_or_else(|| "No active conversation to export.".to_string())?;
+        let visibility = if self.config.show_raw_agent_reasoning {
+            RawReasoningVisibility::Visible
+        } else {
+            RawReasoningVisibility::Hidden
+        };
+        let cells = load_export_transcript(
+            app_server,
+            thread_id,
+            visibility,
+            Some(&self.config),
+            self.transcript_cells.clone(),
+        )
+        .await?;
+        render_markdown_transcript(&cells)
+    }
+
+    pub(crate) async fn open_transcript_in_editor(
+        &mut self,
+        tui: &mut tui::Tui,
+        app_server: &mut AppServerSession,
+    ) {
+        let markdown = match self.complete_transcript_markdown(app_server).await {
+            Ok(markdown) => markdown,
+            Err(error) => {
+                self.chat_widget
+                    .add_error_message(format!("Failed to open transcript: {error}"));
+                tui.frame_requester().schedule_frame();
+                return;
+            }
+        };
+        let editor_cmd = match crate::external_editor::resolve_editor_command() {
+            Ok(command) => command,
+            Err(crate::external_editor::EditorError::MissingEditor) => {
+                self.chat_widget.add_error_message(
+                    "Cannot open transcript: set $VISUAL or $EDITOR before starting Codex."
+                        .to_string(),
+                );
+                tui.frame_requester().schedule_frame();
+                return;
+            }
+            Err(error) => {
+                self.chat_widget
+                    .add_error_message(format!("Failed to open transcript editor: {error}"));
+                tui.frame_requester().schedule_frame();
+                return;
+            }
+        };
+        let config = self.chat_widget.config_ref();
+        let file_system_policy = config.permissions.file_system_sandbox_policy();
+        let editor_result = tui
+            .with_restored(|| async {
+                crate::external_editor::run_editor(
+                    &markdown,
+                    &editor_cmd,
+                    config.codex_home.as_path(),
+                    &file_system_policy,
+                    config.cwd.as_path(),
+                )
+                .await
+            })
+            .await;
+        match editor_result {
+            Ok(Ok(_)) => {}
+            Ok(Err(error)) => self
+                .chat_widget
+                .add_error_message(format!("Failed to open transcript editor: {error}")),
+            Err(error) => self
+                .chat_widget
+                .add_error_message(format!("Failed to restore terminal for editor: {error}")),
+        }
+        tui.frame_requester().schedule_frame();
+    }
+
+    pub(crate) async fn open_transcript_in_native_scrollback(
+        &mut self,
+        tui: &mut tui::Tui,
+        app_server: &mut AppServerSession,
+    ) {
+        let markdown = match self.complete_transcript_markdown(app_server).await {
+            Ok(markdown) => markdown,
+            Err(error) => {
+                self.chat_widget
+                    .add_error_message(format!("Failed to open native scrollback: {error}"));
+                tui.frame_requester().schedule_frame();
+                return;
+            }
+        };
+        let review_result = tui
+            .with_restored(|| native_scrollback_review(markdown))
+            .await;
+        match review_result {
+            Ok(Ok(())) => {}
+            Ok(Err(error)) => self
+                .chat_widget
+                .add_error_message(format!("Native scrollback review failed: {error}")),
+            Err(error) => self.chat_widget.add_error_message(format!(
+                "Failed to restore terminal for native scrollback: {error}"
+            )),
+        }
+        tui.frame_requester().schedule_frame();
+    }
+}
+
+async fn native_scrollback_review(markdown: String) -> Result<(), String> {
+    tokio::task::spawn_blocking(move || {
+        let markdown = sanitize_native_scrollback_text(&markdown);
+        let mut output = std::io::stdout().lock();
+        output.write_all(b"\r\n--- Codex transcript (native scrollback) ---\r\n\r\n")?;
+        for chunk in markdown.as_bytes().chunks(16 * 1024) {
+            output.write_all(chunk)?;
+            output.flush()?;
+        }
+        output.write_all(b"\r\n--- Press Enter to return to Codex ---\r\n")?;
+        output.flush()?;
+        drop(output);
+
+        let mut input = std::io::stdin().lock();
+        let mut byte = [0u8; 1];
+        loop {
+            if input.read(&mut byte)? == 0 || matches!(byte[0], b'\r' | b'\n') {
+                return Ok::<(), std::io::Error>(());
+            }
+        }
+    })
+    .await
+    .map_err(|error| format!("review task failed: {error}"))?
+    .map_err(|error| error.to_string())
+}
+
+fn sanitize_native_scrollback_text(text: &str) -> String {
+    text.chars()
+        .filter(|character| matches!(character, '\n' | '\r' | '\t') || !character.is_control())
+        .collect()
 }
 
 pub(super) async fn load_export_transcript(

@@ -101,6 +101,7 @@ fn scrolled_test_renderables(lines: &[HyperlinkLine]) -> Vec<(&'static str, Box<
             Box::new(CellRenderable {
                 cell: cell.clone(),
                 highlighted: false,
+                search: None,
             }),
         ),
         (
@@ -108,6 +109,7 @@ fn scrolled_test_renderables(lines: &[HyperlinkLine]) -> Vec<(&'static str, Box<
             Box::new(CachedRenderable::new(CellRenderable {
                 cell: user,
                 highlighted: true,
+                search: None,
             })),
         ),
         (
@@ -116,6 +118,7 @@ fn scrolled_test_renderables(lines: &[HyperlinkLine]) -> Vec<(&'static str, Box<
                 Box::new(CachedRenderable::new(CellRenderable {
                     cell,
                     highlighted: false,
+                    search: None,
                 })) as Box<dyn Renderable>,
                 Insets::tlbr(
                     /*top*/ 2, /*left*/ 1, /*bottom*/ 1, /*right*/ 1,
@@ -126,6 +129,7 @@ fn scrolled_test_renderables(lines: &[HyperlinkLine]) -> Vec<(&'static str, Box<
             "live tail",
             Box::new(HyperlinkLinesRenderable {
                 lines: lines.to_vec(),
+                search: None,
             }),
         ),
         (
@@ -133,6 +137,7 @@ fn scrolled_test_renderables(lines: &[HyperlinkLine]) -> Vec<(&'static str, Box<
             Box::new(InsetRenderable::new(
                 Box::new(CachedRenderable::new(HyperlinkLinesRenderable {
                     lines: lines.to_vec(),
+                    search: None,
                 })) as Box<dyn Renderable>,
                 Insets::tlbr(
                     /*top*/ 1, /*left*/ 1, /*bottom*/ 1, /*right*/ 1,

@@ -27,7 +27,7 @@ impl App {
             t.insert_cell(cell.clone());
             tui.frame_requester().schedule_frame();
         }
-        self.transcript_cells.push(cell.clone());
+        self.push_transcript_cell(cell.clone());
         let width = self
             .chat_widget
             .history_wrap_width(tui.terminal.last_known_screen_size.width);
@@ -328,7 +328,7 @@ impl App {
 
     pub(super) fn reset_transcript_state_after_clear(&mut self) {
         self.overlay = None;
-        self.transcript_cells.clear();
+        self.clear_transcript_cells();
         self.last_rendered_history_tail = None;
         self.last_thread_usage_status_cell = None;
         self.pending_thread_usage_history_refresh = false;
@@ -342,6 +342,7 @@ impl App {
         self.backtrack = BacktrackState::default();
         self.backtrack_render_pending = false;
         self.skill_load_warnings.clear();
+        self.fullscreen.invalidate_layout();
     }
 }
 

@@ -181,7 +181,7 @@ async fn run_startup_hooks_review_app(
                     }
                 }
             }
-            TuiEvent::Mouse(_) | TuiEvent::Paste(_) => {}
+            TuiEvent::Mouse(_) | TuiEvent::Paste(_) | TuiEvent::FocusLost => {}
             TuiEvent::Draw | TuiEvent::Resume | TuiEvent::Resize(_) => draw_view(tui, &view)?,
         }
     }

@@ -18,6 +18,7 @@ use super::footer::render_footer;
 use super::search_mode::SearchMode;
 use crate::bottom_pane::popup_consts::MAX_POPUP_ROWS;
 use crate::bottom_pane::scroll_state::ScrollState;
+use crate::bottom_pane::selection_popup_common::SelectionRowHit;
 
 pub(super) fn render_popup(
     area: Rect,
@@ -26,7 +27,7 @@ pub(super) fn render_popup(
     state: &ScrollState,
     empty_message: &str,
     search_mode: SearchMode,
-) {
+) -> Vec<SelectionRowHit> {
     let (list_area, hint_area) = if area.height > 2 {
         let hint_area = Rect {
             x: area.x,
@@ -45,7 +46,7 @@ pub(super) fn render_popup(
         (area, None)
     };
 
-    render_rows(list_area, buf, rows, state, empty_message);
+    let hits = render_rows(list_area, buf, rows, state, empty_message);
 
     if let Some(hint_area) = hint_area {
         let hint_area = Rect {
@@ -56,6 +57,7 @@ pub(super) fn render_popup(
         };
         render_footer(hint_area, buf, search_mode);
     }
+    hits
 }
 
 fn render_rows(
@@ -64,13 +66,13 @@ fn render_rows(
     rows: &[SearchResult],
     state: &ScrollState,
     empty_message: &str,
-) {
+) -> Vec<SelectionRowHit> {
     if area.height == 0 {
-        return;
+        return Vec::new();
     }
     if rows.is_empty() {
         Line::from(vec!["  ".into(), empty_message.italic()]).render(area, buf);
-        return;
+        return Vec::new();
     }
 
     let visible_items = MAX_POPUP_ROWS
@@ -89,6 +91,7 @@ fn render_rows(
     }
 
     let mut cur_y = area.y;
+    let mut hits = Vec::with_capacity(visible_items);
     let primary_column_width = rows
         .iter()
         .skip(start_idx)
@@ -112,8 +115,13 @@ fn render_rows(
             },
             buf,
         );
+        hits.push(SelectionRowHit {
+            item_index: idx,
+            rect: Rect::new(area.x, cur_y, area.width, /*height*/ 1),
+        });
         cur_y = cur_y.saturating_add(1);
     }
+    hits
 }
 
 fn build_line(

@@ -1,0 +1,22 @@
+---
+source: tui/src/app/fullscreen_tests.rs
+expression: rendered
+---
+User: inspect fullscreen output
+
+● ▸ Ran 1 command · 2 matches
+
+Assistant: finished
+
+
+
+
+
+
+
+Agents  [◌ Main]  ● Robie [explorer]
+
+
+› Ask Codex to do anything
+
+  gpt-5.6-sol default · C:\tmp\project

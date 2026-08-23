@@ -219,6 +219,13 @@ mod connector_mentions;
 mod event_dispatch;
 mod file_change_approvals;
 mod fullscreen;
+mod fullscreen_agent_strip;
+mod fullscreen_interaction;
+mod fullscreen_mouse;
+mod fullscreen_output_blocks;
+mod fullscreen_render;
+mod fullscreen_transcript_projection;
+mod fullscreen_viewport;
 mod history_pagination;
 mod history_ui;
 mod input;
@@ -242,6 +249,7 @@ mod thread_routing;
 mod thread_session_state;
 mod thread_settings;
 mod transcript_export;
+mod transcript_identity;
 mod working_directory;
 
 use self::agent_navigation::AgentNavigationDirection;
@@ -544,11 +552,17 @@ pub(crate) struct App {
     pub(crate) file_search: FileSearchManager,
 
     pub(crate) transcript_cells: Vec<Arc<dyn HistoryCell>>,
+    transcript_entry_ids: Vec<crate::history_cell::TranscriptEntryId>,
+    next_transcript_entry_serial: u64,
+    active_transcript_entry: Option<(u64, crate::history_cell::TranscriptEntryId)>,
+    transcript_entry_ids_by_thread: HashMap<ThreadId, Vec<crate::history_cell::TranscriptEntryId>>,
+    replay_transcript_entry_ids: VecDeque<crate::history_cell::TranscriptEntryId>,
     last_rendered_history_tail: Option<history_ui::RenderedHistoryTail>,
     last_thread_usage_status_cell: Option<history_ui::ThreadUsageStatusHistory>,
     pub(crate) pending_thread_usage_history_refresh: bool,
 
     fullscreen: fullscreen::FullscreenState,
+    pending_agent_thread_id: Option<ThreadId>,
 
     // Pager overlay state (Transcript or Static like Diff)
     pub(crate) overlay: Option<Overlay>,
@@ -745,6 +759,12 @@ impl App {
         event: TuiEvent,
     ) -> Result<AppRunControl> {
         let screen_size = tui.screen_size_for_event(&event)?;
+        if matches!(event, TuiEvent::FocusLost) {
+            if self.fullscreen.mouse.cancel_interaction() {
+                tui.frame_requester().schedule_frame();
+            }
+            return Ok(AppRunControl::Continue);
+        }
         if !matches!(
             &event,
             TuiEvent::Key(_) | TuiEvent::Mouse(_) | TuiEvent::Paste(_)
@@ -793,7 +813,7 @@ impl App {
                 TuiEvent::Draw | TuiEvent::Resume | TuiEvent::Resize(_) => {
                     if self.backtrack_render_pending {
                         if self.fullscreen_enabled() {
-                            self.reset_fullscreen_viewport();
+                            self.reflow_fullscreen_viewport();
                         } else {
                             self.rebuild_transcript_after_backtrack(tui, screen_size.into())?;
                         }
@@ -847,6 +867,7 @@ impl App {
                         self.app_event_tx.send(AppEvent::LaunchExternalEditor);
                     }
                 }
+                TuiEvent::FocusLost => {}
             }
         }
         Ok(AppRunControl::Continue)

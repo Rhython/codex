@@ -95,6 +95,7 @@ impl App {
     ) -> Result<bool> {
         if let TuiEvent::Key(key_event) = &event
             && let Some(Overlay::Transcript(overlay)) = self.overlay.as_ref()
+            && !overlay.is_search_input_active()
             && (overlay.should_load_older(*key_event)
                 || (self.backtrack.overlay_preview_active
                     && self.backtrack.nth_user_message == 0
@@ -112,6 +113,36 @@ impl App {
                 });
             }
             tui.frame_requester().schedule_frame();
+        }
+        if matches!(
+            self.overlay.as_ref(),
+            Some(Overlay::Transcript(overlay)) if overlay.is_search_input_active()
+        ) {
+            self.overlay_forward_event(tui, event)?;
+            return Ok(true);
+        }
+        if self.config.tui_render_mode == codex_protocol::config_types::TuiRenderMode::Fullscreen
+            && let TuiEvent::Key(key_event) = &event
+        {
+            let requests_native_scrollback = matches!(
+                self.overlay.as_ref(),
+                Some(Overlay::Transcript(overlay))
+                    if overlay.requests_native_scrollback(*key_event)
+            );
+            if requests_native_scrollback {
+                self.open_transcript_in_native_scrollback(tui, app_server)
+                    .await;
+                return Ok(true);
+            }
+            let requests_external_editor = matches!(
+                self.overlay.as_ref(),
+                Some(Overlay::Transcript(overlay))
+                    if overlay.requests_external_editor(*key_event)
+            );
+            if requests_external_editor {
+                self.open_transcript_in_editor(tui, app_server).await;
+                return Ok(true);
+            }
         }
         if self.backtrack.overlay_preview_active {
             match event {
@@ -217,10 +248,15 @@ impl App {
     /// Open transcript overlay (enters alternate screen and shows full transcript).
     pub(crate) fn open_transcript_overlay(&mut self, tui: &mut tui::Tui) {
         let _ = tui.enter_alt_screen();
-        self.overlay = Some(Overlay::new_transcript(
-            self.transcript_cells.clone(),
-            self.keymap.pager.clone(),
-        ));
+        let mut overlay =
+            Overlay::new_transcript(self.transcript_cells.clone(), self.keymap.pager.clone());
+        if let Overlay::Transcript(transcript) = &mut overlay {
+            transcript.set_fullscreen_review_actions_enabled(
+                self.config.tui_render_mode
+                    == codex_protocol::config_types::TuiRenderMode::Fullscreen,
+            );
+        }
+        self.overlay = Some(overlay);
         if self.scrollback_has_older_history
             && let Some(Overlay::Transcript(overlay)) = self.overlay.as_mut()
         {
@@ -387,6 +423,9 @@ impl App {
                     chat_widget.active_cell_transcript_hyperlink_lines(w)
                 });
                 t.render(frame.area(), frame.buffer);
+                if let Some(position) = t.cursor_position(frame.area()) {
+                    frame.set_cursor_position(position);
+                }
             })?;
             let close_overlay = t.is_done();
             if !close_overlay
