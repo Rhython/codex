@@ -1,3 +1,14 @@
 codex-rs/app-server-protocol/schema/** linguist-generated
 codex-rs/hooks/schema/generated/** linguist-generated
-third_party/voice/sources.json text eol=lf
+
+# Buildifier treats CR characters inside multiline Starlark strings as content,
+# so keep every file it formats on LF even when core.autocrlf is enabled.
+*.bzl text eol=lf
+*.bzl.* text eol=lf
+*.sky text eol=lf
+*.sky.* text eol=lf
+*.bazel text eol=lf
+BUILD text eol=lf
+BUILD.* text eol=lf
+WORKSPACE text eol=lf
+WORKSPACE.* text eol=lf
