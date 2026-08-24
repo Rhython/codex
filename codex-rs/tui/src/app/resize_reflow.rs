@@ -107,6 +107,10 @@ impl App {
         cell: &dyn HistoryCell,
         width: u16,
     ) {
+        if self.fullscreen_enabled() {
+            tui.frame_requester().schedule_frame();
+            return;
+        }
         let display = self.display_lines_for_history_insert(cell, width);
         if display.is_empty() {
             return;
@@ -128,7 +132,7 @@ impl App {
     /// Starting this buffer while an overlay owns rendering would split transcript ownership, so
     /// overlay replay continues through the normal deferred-history path.
     pub(super) fn begin_initial_history_replay_buffer(&mut self) {
-        if self.overlay.is_none() {
+        if self.overlay.is_none() && !self.fullscreen_enabled() {
             self.initial_history_replay_buffer = Some(Default::default());
         }
     }
@@ -295,6 +299,11 @@ impl App {
     /// source-backed reflow so terminal scrollback reflects the finalized cell instead of the
     /// transient stream rows.
     pub(super) fn maybe_finish_stream_reflow(&mut self, tui: &mut tui::Tui) -> Result<()> {
+        if self.fullscreen_enabled() {
+            self.transcript_reflow.clear_stream_flags();
+            tui.frame_requester().schedule_frame();
+            return Ok(());
+        }
         if self.transcript_reflow.take_stream_finish_reflow_needed() {
             self.schedule_immediate_resize_reflow(tui);
             let screen_size = tui.terminal.last_known_screen_size;
@@ -316,6 +325,11 @@ impl App {
     /// replaced as one styled source-backed cell. If this reflow is skipped after a stream-time
     /// resize, the visible scrollback can keep the pre-consolidation wrapping.
     pub(super) fn finish_required_stream_reflow(&mut self, tui: &mut tui::Tui) -> Result<()> {
+        if self.fullscreen_enabled() {
+            self.transcript_reflow.clear_stream_flags();
+            tui.frame_requester().schedule_frame();
+            return Ok(());
+        }
         // Capped initial replay normally buffers per-cell display rows. A live stream tail is
         // consolidated directly into `transcript_cells`, so any retained rows no longer describe
         // the canonical transcript. Let the replay-end event render the capped transcript tail
@@ -402,6 +416,11 @@ impl App {
             tui.terminal.last_known_screen_size,
             &tui.frame_requester(),
         );
+        if self.fullscreen_enabled() {
+            self.transcript_reflow.clear_pending_reflow();
+            tui.clear_pending_history_lines();
+            return Ok(());
+        }
         if should_rebuild_transcript {
             // Resize-sensitive history inserts queued before this frame may be wrapped for the old
             // viewport or targeted at rows no longer visible. Drop them and let resize reflow
@@ -423,6 +442,10 @@ impl App {
         tui: &mut tui::Tui,
         screen_size: ratatui::layout::Size,
     ) -> Result<()> {
+        if self.fullscreen_enabled() {
+            self.transcript_reflow.clear_pending_reflow();
+            return Ok(());
+        }
         let Some(deadline) = self.transcript_reflow.pending_until() else {
             return Ok(());
         };

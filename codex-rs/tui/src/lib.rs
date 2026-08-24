@@ -64,6 +64,9 @@ use codex_protocol::auth::AuthMode;
 use codex_protocol::config_types::AltScreenMode;
 use codex_protocol::config_types::ForcedLoginMethod;
 use codex_protocol::config_types::SandboxMode;
+use codex_protocol::config_types::TuiFullscreenRepaintMode;
+use codex_protocol::config_types::TuiMouseMode;
+use codex_protocol::config_types::TuiRenderMode;
 #[cfg(target_os = "windows")]
 use codex_protocol::config_types::WindowsSandboxLevel;
 use codex_rollout::StateDbHandle;
@@ -145,6 +148,7 @@ mod external_agent_config_migration;
 mod external_editor;
 mod file_search;
 mod frames;
+mod fullscreen_startup_health;
 mod get_git_diff;
 mod git_action_directives;
 mod goal_display;
@@ -1051,6 +1055,7 @@ async fn run_ratatui_app(
     managed_worktree: Option<ManagedTuiWorktree>,
     startup_draft: startup_draft::StartupDraft,
 ) -> color_eyre::Result<AppExitInfo> {
+    let mut initial_config = initial_config;
     let uses_remote_workspace = app_server_target.uses_remote_workspace();
     let workload_identity_selected = is_workload_identity_selected();
     color_eyre::install()?;
@@ -1068,6 +1073,37 @@ async fn run_ratatui_app(
         prev_hook(info);
     }));
     let (mut tui, mut terminal_restore_guard, mut startup_draft) = startup_draft.into_parts();
+    let initial_use_alt_screen =
+        determine_alt_screen_mode(cli.no_alt_screen, initial_config.tui_alternate_screen);
+    if initial_config.tui_render_mode == TuiRenderMode::Fullscreen
+        && let Some(reason) = fullscreen_compatibility_fallback_reason()
+    {
+        initial_config.tui_render_mode = TuiRenderMode::Inline;
+        initial_config
+            .startup_warnings
+            .push(format!("Fullscreen rendering is unavailable: {reason}"));
+    } else if initial_config.tui_render_mode == TuiRenderMode::Fullscreen && initial_use_alt_screen
+    {
+        if fullscreen_startup_health::should_fallback(initial_config.codex_home.as_path()) {
+            initial_config.tui_render_mode = TuiRenderMode::Inline;
+            initial_config.startup_warnings.push(
+                "Fullscreen rendering did not finish starting twice for this version; using inline rendering. Run /tui fullscreen to retry."
+                    .to_string(),
+            );
+        } else {
+            fullscreen_startup_health::mark_starting(initial_config.codex_home.as_path());
+        }
+    }
+    tui.set_fullscreen_repaint_mode(effective_fullscreen_repaint_mode(
+        initial_config.tui_render_mode,
+        initial_use_alt_screen,
+        initial_config.tui_fullscreen_repaint,
+    ));
+    tui.set_alt_screen_enabled(initial_use_alt_screen);
+    if initial_config.tui_render_mode == TuiRenderMode::Fullscreen && initial_use_alt_screen {
+        tui.enter_alt_screen()?;
+        configure_fullscreen_mouse_capture(&mut tui, initial_config.tui_mouse_mode);
+    }
 
     #[cfg(not(debug_assertions))]
     {
@@ -1700,9 +1736,32 @@ async fn run_ratatui_app(
     } = cli;
     let images = shared.into_inner().images;
 
-    let use_alt_screen =
-        determine_alt_screen_mode(no_alt_screen, local_settings.tui.alternate_screen);
+    let use_alt_screen = determine_alt_screen_mode(no_alt_screen, config.tui_alternate_screen);
+    tui.set_fullscreen_repaint_mode(effective_fullscreen_repaint_mode(
+        config.tui_render_mode,
+        use_alt_screen,
+        config.tui_fullscreen_repaint,
+    ));
+    if tui.is_alt_screen_active()
+        && (config.tui_render_mode != TuiRenderMode::Fullscreen || !use_alt_screen)
+    {
+        tui.leave_alt_screen()?;
+    }
     tui.set_alt_screen_enabled(use_alt_screen);
+    if config.tui_render_mode == TuiRenderMode::Fullscreen {
+        if use_alt_screen {
+            if !tui.is_alt_screen_active() {
+                tui.enter_alt_screen()?;
+            }
+            configure_fullscreen_mouse_capture(&mut tui, config.tui_mouse_mode);
+        } else {
+            config.tui_render_mode = TuiRenderMode::Inline;
+            config.startup_warnings.push(
+                "Fullscreen rendering was disabled by --no-alt-screen or tui.alternate_screen=never."
+                    .to_string(),
+            );
+        }
+    }
     if config.model_provider_id != startup_model_provider {
         startup_account = None;
         if matches!(&app_server_target, AppServerTarget::Embedded) {
@@ -1902,6 +1961,68 @@ fn determine_alt_screen_mode(no_alt_screen: bool, tui_alternate_screen: AltScree
     }
 
     tui_alternate_screen != AltScreenMode::Never
+}
+
+fn fullscreen_compatibility_fallback_reason() -> Option<String> {
+    if cfg!(test) {
+        return None;
+    }
+    if !std::io::stdout().is_terminal() {
+        return Some("stdout is not an interactive terminal".to_string());
+    }
+    let terminal_info = codex_terminal_detection::terminal_info();
+    if terminal_info.name == codex_terminal_detection::TerminalName::Dumb {
+        return Some("TERM=dumb does not support alternate-screen rendering".to_string());
+    }
+    if matches!(
+        terminal_info.multiplexer,
+        Some(codex_terminal_detection::Multiplexer::Tmux { .. })
+    ) && tmux_control_mode_active()
+    {
+        return Some(
+            "iTerm2 tmux control mode is incompatible with fullscreen rendering".to_string(),
+        );
+    }
+    None
+}
+
+fn tmux_control_mode_active() -> bool {
+    let Ok(output) = std::process::Command::new("tmux")
+        .args(["display-message", "-p", "#{client_control_mode}"])
+        .output()
+    else {
+        return false;
+    };
+    if !output.status.success() {
+        return false;
+    }
+    matches!(
+        String::from_utf8_lossy(&output.stdout).trim(),
+        "1" | "on" | "yes"
+    )
+}
+
+fn effective_fullscreen_repaint_mode(
+    render_mode: TuiRenderMode,
+    use_alt_screen: bool,
+    configured: TuiFullscreenRepaintMode,
+) -> TuiFullscreenRepaintMode {
+    if render_mode == TuiRenderMode::Fullscreen && use_alt_screen {
+        configured
+    } else {
+        TuiFullscreenRepaintMode::Auto
+    }
+}
+
+fn configure_fullscreen_mouse_capture(tui: &mut tui::Tui, mouse_mode: TuiMouseMode) {
+    let enabled = !matches!(mouse_mode, TuiMouseMode::Off);
+    if let Err(err) = tui.set_mouse_capture_enabled(enabled) {
+        tracing::warn!(
+            error = %err,
+            requested_mode = %mouse_mode,
+            "failed to apply fullscreen mouse capture; continuing with keyboard input"
+        );
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -2671,6 +2792,34 @@ requires_openai_auth = {requires_openai_auth}
             /*no_alt_screen*/ true,
             AltScreenMode::Auto,
         ));
+    }
+
+    #[test]
+    fn fullscreen_repaint_setting_only_applies_to_effective_fullscreen_mode() {
+        assert_eq!(
+            [
+                effective_fullscreen_repaint_mode(
+                    TuiRenderMode::Fullscreen,
+                    /*use_alt_screen*/ true,
+                    TuiFullscreenRepaintMode::Full,
+                ),
+                effective_fullscreen_repaint_mode(
+                    TuiRenderMode::Inline,
+                    /*use_alt_screen*/ true,
+                    TuiFullscreenRepaintMode::Full,
+                ),
+                effective_fullscreen_repaint_mode(
+                    TuiRenderMode::Fullscreen,
+                    /*use_alt_screen*/ false,
+                    TuiFullscreenRepaintMode::Full,
+                ),
+            ],
+            [
+                TuiFullscreenRepaintMode::Full,
+                TuiFullscreenRepaintMode::Auto,
+                TuiFullscreenRepaintMode::Auto,
+            ]
+        );
     }
 
     #[test]

@@ -231,10 +231,11 @@ use ratatui::widgets::Block;
 use ratatui::widgets::Paragraph;
 use ratatui::widgets::StatefulWidgetRef;
 use ratatui::widgets::Widget;
-use ratatui::widgets::WidgetRef;
 
 use codex_protocol::openai_models::ReasoningEffort;
 
+use super::FullscreenPopupRowHit;
+use super::FullscreenPopupScrollDirection;
 use super::chat_composer_history::ChatComposerHistory;
 use super::chat_composer_history::HistoryEntry;
 use super::chat_composer_history::HistoryEntryResponse;
@@ -348,6 +349,7 @@ use codex_file_search::FileMatch;
 use codex_plugin::AppConnectorId;
 use codex_plugin::PluginCapabilitySummary;
 use std::cell::OnceCell;
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::collections::HashSet;
 use std::collections::VecDeque;
@@ -428,6 +430,7 @@ fn parent_owned_command_is_allowed(command: SlashCommand, args: &str) -> bool {
                 | SlashCommand::Logout
                 | SlashCommand::Copy
                 | SlashCommand::Raw
+                | SlashCommand::Tui
                 | SlashCommand::Diff
                 | SlashCommand::Mention
                 | SlashCommand::Skills
@@ -517,6 +520,7 @@ impl ChatComposerConfig {
 pub(crate) struct ChatComposer {
     draft: DraftState,
     popups: PopupState,
+    rendered_popup_hits: RefCell<Vec<FullscreenPopupRowHit>>,
     app_event_tx: AppEventSender,
     history: ChatComposerHistory,
     agents_navigation_enabled: bool,
@@ -648,6 +652,7 @@ impl ChatComposer {
         let mut this = Self {
             draft: DraftState::new(),
             popups: PopupState::default(),
+            rendered_popup_hits: RefCell::new(Vec::new()),
             app_event_tx,
             history: ChatComposerHistory::new(),
             agents_navigation_enabled: false,
@@ -1110,6 +1115,44 @@ impl ChatComposer {
         self.draft
             .textarea
             .cursor_pos_with_state(textarea_rect, state)
+    }
+
+    pub(crate) fn fullscreen_textarea_rect(
+        &self,
+        area: Rect,
+        textarea_right_reserve: u16,
+    ) -> Option<Rect> {
+        if !self.draft.input_enabled || self.attachments.selected_remote_image_index.is_some() {
+            return None;
+        }
+        let [_, _, textarea_rect, _] =
+            self.layout_areas_with_textarea_right_reserve(area, textarea_right_reserve);
+        (!textarea_rect.is_empty()).then_some(textarea_rect)
+    }
+
+    pub(crate) fn place_cursor_from_fullscreen_position(
+        &mut self,
+        area: Rect,
+        textarea_right_reserve: u16,
+        position: ratatui::layout::Position,
+    ) -> bool {
+        let Some(textarea_rect) = self.fullscreen_textarea_rect(area, textarea_right_reserve)
+        else {
+            return false;
+        };
+        let state = *self.draft.textarea_state.borrow();
+        let Some(cursor) =
+            self.draft
+                .textarea
+                .cursor_for_screen_position(textarea_rect, state, position)
+        else {
+            return false;
+        };
+        if cursor == self.draft.textarea.cursor() {
+            return false;
+        }
+        self.draft.textarea.set_cursor(cursor);
+        true
     }
     /// Returns true if the composer currently contains no user-entered input.
     pub(crate) fn is_empty(&self) -> bool {
@@ -2050,6 +2093,47 @@ impl ChatComposer {
         self.history_search.is_some()
             || self.draft.textarea.vim_query().is_some()
             || self.popups.active()
+    }
+
+    pub(crate) fn fullscreen_popup_rows(&self) -> Vec<FullscreenPopupRowHit> {
+        self.rendered_popup_hits.borrow().clone()
+    }
+
+    pub(crate) fn activate_fullscreen_popup_item(&mut self, item_id: &str) -> Option<InputResult> {
+        let selected = match &mut self.popups.active {
+            ActivePopup::Command(popup) => popup.select_fullscreen_item(item_id),
+            ActivePopup::File(popup) => popup.select_fullscreen_item(item_id),
+            ActivePopup::Skill(popup) => popup.select_fullscreen_item(item_id),
+            ActivePopup::MentionV2(popup) => popup.select_fullscreen_item(item_id),
+            ActivePopup::None => false,
+        };
+        if !selected {
+            return None;
+        }
+        let (result, _) = self.handle_key_event(KeyEvent::new(KeyCode::Enter, KeyModifiers::NONE));
+        Some(result)
+    }
+
+    pub(crate) fn scroll_fullscreen_popup(
+        &mut self,
+        direction: FullscreenPopupScrollDirection,
+    ) -> bool {
+        match (&mut self.popups.active, direction) {
+            (ActivePopup::Command(popup), FullscreenPopupScrollDirection::Up) => popup.move_up(),
+            (ActivePopup::Command(popup), FullscreenPopupScrollDirection::Down) => {
+                popup.move_down()
+            }
+            (ActivePopup::File(popup), FullscreenPopupScrollDirection::Up) => popup.move_up(),
+            (ActivePopup::File(popup), FullscreenPopupScrollDirection::Down) => popup.move_down(),
+            (ActivePopup::Skill(popup), FullscreenPopupScrollDirection::Up) => popup.move_up(),
+            (ActivePopup::Skill(popup), FullscreenPopupScrollDirection::Down) => popup.move_down(),
+            (ActivePopup::MentionV2(popup), FullscreenPopupScrollDirection::Up) => popup.move_up(),
+            (ActivePopup::MentionV2(popup), FullscreenPopupScrollDirection::Down) => {
+                popup.move_down()
+            }
+            (ActivePopup::None, _) => return false,
+        }
+        true
     }
 
     #[inline]
@@ -4081,9 +4165,18 @@ impl ChatComposer {
         let text = self.draft.textarea.text();
         let first_line_end = text.find('\n').unwrap_or(text.len());
         let first_line = &text[..first_line_end];
+        let cursor = self.draft.textarea.cursor();
+        let caret_on_first_line = cursor <= first_line_end;
+        let command_name_filter_text = caret_on_first_line
+            .then(|| slash_input::command_popup_filter_text(first_line, cursor))
+            .flatten();
+        let tui_render_mode_filter_text = caret_on_first_line
+            .then(|| slash_input::tui_render_mode_popup_filter_text(first_line, cursor))
+            .flatten();
+        let is_editing_tui_render_mode = tui_render_mode_filter_text.is_some();
+        let popup_filter_text = tui_render_mode_filter_text.or(command_name_filter_text);
         // Keep an explicitly dismissed popup closed until the command token changes.
-        let command_token = slash_input::command_popup_filter_text(first_line, /*cursor*/ 0);
-        if let Some(command_token) = command_token.as_deref()
+        if let Some(command_token) = popup_filter_text.as_deref()
             && self.popups.dismissed_command_token.as_deref() == Some(command_token)
         {
             return;
@@ -4097,16 +4190,11 @@ impl ChatComposer {
             return;
         }
         // Determine whether the caret is inside the initial '/name' token on the first line.
-        let cursor = self.draft.textarea.cursor();
-        let caret_on_first_line = cursor <= first_line_end;
-
         let is_editing_slash_command_name = caret_on_first_line
             && self
                 .slash_input()
                 .is_editing_command_name(first_line, cursor);
-        let command_filter_text = caret_on_first_line
-            .then(|| slash_input::command_popup_filter_text(first_line, cursor))
-            .flatten();
+        let show_command_popup = is_editing_slash_command_name || is_editing_tui_render_mode;
 
         // If the cursor is currently positioned within an `@token`, prefer the
         // file-search popup over the slash popup so users can insert a file path
@@ -4119,8 +4207,8 @@ impl ChatComposer {
         }
         match &mut self.popups.active {
             ActivePopup::Command(popup) => {
-                if is_editing_slash_command_name {
-                    if let Some(command_filter_text) = command_filter_text.as_deref() {
+                if show_command_popup {
+                    if let Some(command_filter_text) = popup_filter_text.as_deref() {
                         popup.on_composer_text_change(command_filter_text.to_string());
                     }
                 } else {
@@ -4128,8 +4216,8 @@ impl ChatComposer {
                 }
             }
             _ => {
-                if is_editing_slash_command_name
-                    && let Some(command_filter_text) = command_filter_text.as_deref()
+                if show_command_popup
+                    && let Some(command_filter_text) = popup_filter_text.as_deref()
                 {
                     let command_popup = self.slash_input().command_popup(command_filter_text);
                     self.popups.active = ActivePopup::Command(command_popup);
@@ -4680,20 +4768,25 @@ impl ChatComposer {
         mask_char: Option<char>,
         textarea_right_reserve: u16,
     ) {
+        self.rendered_popup_hits.borrow_mut().clear();
         let [composer_rect, remote_images_rect, textarea_rect, popup_rect] =
             self.layout_areas_with_textarea_right_reserve(area, textarea_right_reserve);
         match &self.popups.active {
             ActivePopup::Command(popup) => {
-                popup.render_ref(popup_rect, buf);
+                *self.rendered_popup_hits.borrow_mut() =
+                    popup.render_with_fullscreen_hits(popup_rect, buf);
             }
             ActivePopup::File(popup) => {
-                popup.render_ref(popup_rect, buf);
+                *self.rendered_popup_hits.borrow_mut() =
+                    popup.render_with_fullscreen_hits(popup_rect, buf);
             }
             ActivePopup::Skill(popup) => {
-                popup.render_ref(popup_rect, buf);
+                *self.rendered_popup_hits.borrow_mut() =
+                    popup.render_with_fullscreen_hits(popup_rect, buf);
             }
             ActivePopup::MentionV2(popup) => {
-                popup.render_ref(popup_rect, buf);
+                *self.rendered_popup_hits.borrow_mut() =
+                    popup.render_with_fullscreen_hits(popup_rect, buf);
             }
             ActivePopup::None => {
                 let footer_props = self.footer_props();
@@ -5071,8 +5164,8 @@ mod agents_navigation_tests;
 mod effort_tests;
 
 #[cfg(test)]
-#[path = "chat_composer/embedded_input_tests.rs"]
-mod embedded_input_tests;
+#[path = "chat_composer/fullscreen_mouse_tests.rs"]
+mod fullscreen_mouse_tests;
 
 #[cfg(test)]
 mod tests {
@@ -9528,6 +9621,9 @@ mod tests {
                 Some(CommandItem::ServiceTier(command)) => {
                     panic!("expected model command, got service tier {command:?}")
                 }
+                Some(CommandItem::TuiRenderMode(mode)) => {
+                    panic!("expected model command, got TUI render mode {mode:?}")
+                }
                 None => panic!("no selected command for '/mo'"),
             },
             _ => panic!("slash popup not active after typing '/mo'"),
@@ -9610,6 +9706,9 @@ mod tests {
                 Some(CommandItem::ServiceTier(command)) => {
                     panic!("expected resume command, got service tier {command:?}")
                 }
+                Some(CommandItem::TuiRenderMode(mode)) => {
+                    panic!("expected resume command, got TUI render mode {mode:?}")
+                }
                 None => panic!("no selected command for '/res'"),
             },
             _ => panic!("slash popup not active after typing '/res'"),
@@ -9663,6 +9762,9 @@ mod tests {
                 }
                 Some(CommandItem::ServiceTier(command)) => {
                     panic!("expected pets command, got service tier {command:?}")
+                }
+                Some(CommandItem::TuiRenderMode(mode)) => {
+                    panic!("expected pets command, got TUI render mode {mode:?}")
                 }
                 None => panic!("no selected command for '/pet'"),
             },
@@ -9718,6 +9820,9 @@ mod tests {
                 Some(CommandItem::ServiceTier(command)) => {
                     panic!("expected btw command, got service tier {command:?}")
                 }
+                Some(CommandItem::TuiRenderMode(mode)) => {
+                    panic!("expected btw command, got TUI render mode {mode:?}")
+                }
                 None => panic!("no selected command for '/bt'"),
             },
             _ => panic!("slash popup not active after typing '/bt'"),
@@ -9771,6 +9876,9 @@ mod tests {
                 }
                 Some(CommandItem::ServiceTier(command)) => {
                     panic!("expected side command, got service tier {command:?}")
+                }
+                Some(CommandItem::TuiRenderMode(mode)) => {
+                    panic!("expected side command, got TUI render mode {mode:?}")
                 }
                 None => panic!("no selected command for '/si'"),
             },

@@ -2,13 +2,15 @@ use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
 use ratatui::widgets::WidgetRef;
 
+use super::FullscreenPopupItemId;
+use super::FullscreenPopupRowHit;
 use super::popup_consts::MAX_POPUP_ROWS;
 use super::scroll_state::ScrollState;
 use super::selection_popup_common::ColumnWidthConfig;
 use super::selection_popup_common::ColumnWidthMode;
 use super::selection_popup_common::GenericDisplayRow;
 use super::selection_popup_common::measure_rows_height_with_col_width_mode;
-use super::selection_popup_common::render_rows_with_col_width_mode;
+use super::selection_popup_common::render_rows_with_col_width_mode_and_hits;
 use super::slash_commands::BuiltinCommandFlags;
 use super::slash_commands::ServiceTierCommand;
 use super::slash_commands::SlashCommandItem;
@@ -31,12 +33,36 @@ const COMMAND_COLUMN_WIDTH: ColumnWidthConfig = ColumnWidthConfig::new(
 pub(crate) enum CommandItem {
     Builtin(SlashCommand),
     ServiceTier(ServiceTierCommand),
+    TuiRenderMode(TuiRenderModeArgument),
 }
 
 pub(crate) struct CommandPopup {
     command_filter: String,
+    context: CommandPopupContext,
     commands: Vec<CommandItem>,
     state: ScrollState,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+enum CommandPopupContext {
+    #[default]
+    CommandName,
+    TuiRenderMode,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum TuiRenderModeArgument {
+    Inline,
+    Fullscreen,
+}
+
+impl TuiRenderModeArgument {
+    pub(crate) fn as_str(self) -> &'static str {
+        match self {
+            Self::Inline => "inline",
+            Self::Fullscreen => "fullscreen",
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -87,6 +113,7 @@ impl CommandPopup {
             .collect();
         Self {
             command_filter: String::new(),
+            context: CommandPopupContext::CommandName,
             commands,
             state: ScrollState::new(),
         }
@@ -100,24 +127,37 @@ impl CommandPopup {
         let first_line = text.lines().next().unwrap_or("");
         let previous_filter = self.command_filter.clone();
 
+        let previous_context = self.context;
         if let Some(stripped) = first_line.strip_prefix('/') {
             // Extract the *first* token (sequence of non-whitespace
             // characters) after the slash so that `/clear something` still
             // shows the help for `/clear`.
             let token = stripped.trim_start();
             let cmd_token = token.split_whitespace().next().unwrap_or("");
-
-            // Update the filter keeping the original case (commands are all
-            // lower-case for now but this may change in the future).
-            self.command_filter = cmd_token.to_string();
+            let command_suffix = &token[cmd_token.len()..];
+            if cmd_token == SlashCommand::Tui.command()
+                && command_suffix
+                    .chars()
+                    .next()
+                    .is_some_and(char::is_whitespace)
+            {
+                self.context = CommandPopupContext::TuiRenderMode;
+                self.command_filter = command_suffix.trim_start().to_string();
+            } else {
+                self.context = CommandPopupContext::CommandName;
+                // Update the filter keeping the original case (commands are all
+                // lower-case for now but this may change in the future).
+                self.command_filter = cmd_token.to_string();
+            }
         } else {
             // The composer no longer starts with '/'. Reset the filter so the
             // popup shows the *full* command list if it is still displayed
             // for some reason.
+            self.context = CommandPopupContext::CommandName;
             self.command_filter.clear();
         }
 
-        if self.command_filter != previous_filter {
+        if self.context != previous_context || self.command_filter != previous_filter {
             self.state.reset();
         }
 
@@ -147,6 +187,23 @@ impl CommandPopup {
     /// presentation order for built-ins and prompts.
     fn filtered(&self) -> Vec<(CommandItem, Option<Vec<usize>>)> {
         let filter = self.command_filter.trim();
+        if self.context == CommandPopupContext::TuiRenderMode {
+            let filter_lower = filter.to_lowercase();
+            return [
+                TuiRenderModeArgument::Inline,
+                TuiRenderModeArgument::Fullscreen,
+            ]
+            .into_iter()
+            .filter_map(|mode| {
+                let name = mode.as_str();
+                name.starts_with(&filter_lower).then(|| {
+                    let indices = (!filter.is_empty())
+                        .then(|| (0..filter.chars().count()).collect::<Vec<_>>());
+                    (CommandItem::TuiRenderMode(mode), indices)
+                })
+            })
+            .collect();
+        }
         let mut out: Vec<(CommandItem, Option<Vec<usize>>)> = Vec::new();
         if filter.is_empty() {
             for command in self.commands.iter() {
@@ -206,7 +263,13 @@ impl CommandPopup {
         matches
             .into_iter()
             .map(|(item, indices)| {
-                let name = format!("/{}", item.command());
+                let name = match &item {
+                    CommandItem::TuiRenderMode(mode) => mode.as_str().to_string(),
+                    _ => match item.argument_hint() {
+                        Some(argument_hint) => format!("/{} {argument_hint}", item.command()),
+                        None => format!("/{}", item.command()),
+                    },
+                };
                 let description = item.description().to_string();
                 GenericDisplayRow {
                     name,
@@ -245,28 +308,33 @@ impl CommandPopup {
             .selected_idx
             .and_then(|idx| matches.get(idx).cloned())
     }
-}
 
-impl CommandItem {
-    pub(crate) fn command(&self) -> &str {
-        match self {
-            Self::Builtin(cmd) => cmd.command(),
-            Self::ServiceTier(command) => &command.name,
-        }
+    pub(crate) fn select_fullscreen_item(&mut self, item_id: &str) -> bool {
+        let items = self.filtered_items();
+        let Some(index) = items
+            .iter()
+            .position(|item| item.fullscreen_item_id().as_str() == item_id)
+        else {
+            return false;
+        };
+        self.state.selected_idx = Some(index);
+        self.state
+            .ensure_visible(items.len(), MAX_POPUP_ROWS.min(items.len()));
+        true
     }
 
-    fn description(&self) -> &str {
-        match self {
-            Self::Builtin(cmd) => cmd.description(),
-            Self::ServiceTier(command) => &command.description,
-        }
-    }
-}
-
-impl WidgetRef for CommandPopup {
-    fn render_ref(&self, area: Rect, buf: &mut Buffer) {
-        let rows = self.rows_from_matches(self.filtered());
-        render_rows_with_col_width_mode(
+    pub(crate) fn render_with_fullscreen_hits(
+        &self,
+        area: Rect,
+        buf: &mut Buffer,
+    ) -> Vec<FullscreenPopupRowHit> {
+        let matches = self.filtered();
+        let item_ids = matches
+            .iter()
+            .map(|(item, _)| item.fullscreen_item_id())
+            .collect::<Vec<_>>();
+        let rows = self.rows_from_matches(matches);
+        render_rows_with_col_width_mode_and_hits(
             area.inset(Insets::tlbr(
                 /*top*/ 0, /*left*/ 2, /*bottom*/ 0, /*right*/ 0,
             )),
@@ -276,7 +344,64 @@ impl WidgetRef for CommandPopup {
             MAX_POPUP_ROWS,
             "no matches",
             COMMAND_COLUMN_WIDTH,
-        );
+        )
+        .into_iter()
+        .filter_map(|hit| {
+            item_ids
+                .get(hit.item_index)
+                .cloned()
+                .map(|item_id| FullscreenPopupRowHit::new(hit.rect, item_id))
+        })
+        .collect()
+    }
+}
+
+impl CommandItem {
+    pub(crate) fn command(&self) -> &str {
+        match self {
+            Self::Builtin(cmd) => cmd.command(),
+            Self::ServiceTier(command) => &command.name,
+            Self::TuiRenderMode(mode) => mode.as_str(),
+        }
+    }
+
+    fn description(&self) -> &str {
+        match self {
+            Self::Builtin(cmd) => cmd.description(),
+            Self::ServiceTier(command) => &command.description,
+            Self::TuiRenderMode(TuiRenderModeArgument::Inline) => "use terminal-native scrollback",
+            Self::TuiRenderMode(TuiRenderModeArgument::Fullscreen) => {
+                "use a fixed composer and app-owned transcript"
+            }
+        }
+    }
+
+    fn argument_hint(&self) -> Option<&str> {
+        match self {
+            Self::Builtin(cmd) => cmd.argument_hint(),
+            Self::ServiceTier(_) | Self::TuiRenderMode(_) => None,
+        }
+    }
+
+    fn fullscreen_item_id(&self) -> FullscreenPopupItemId {
+        match self {
+            Self::Builtin(command) => {
+                FullscreenPopupItemId::from_parts("command-builtin", &[command.command()])
+            }
+            Self::ServiceTier(command) => FullscreenPopupItemId::from_parts(
+                "command-service-tier",
+                &[&command.id, &command.name],
+            ),
+            Self::TuiRenderMode(mode) => {
+                FullscreenPopupItemId::from_parts("command-tui-render-mode", &[mode.as_str()])
+            }
+        }
+    }
+}
+
+impl WidgetRef for CommandPopup {
+    fn render_ref(&self, area: Rect, buf: &mut Buffer) {
+        self.render_with_fullscreen_hits(area, buf);
     }
 }
 
@@ -297,7 +422,7 @@ mod tests {
         let matches = popup.filtered_items();
         let has_init = matches.iter().any(|item| match item {
             CommandItem::Builtin(cmd) => cmd.command() == "init",
-            CommandItem::ServiceTier(_) => false,
+            CommandItem::ServiceTier(_) | CommandItem::TuiRenderMode(_) => false,
         });
         assert!(
             has_init,
@@ -318,8 +443,67 @@ mod tests {
             Some(CommandItem::ServiceTier(command)) => {
                 panic!("expected init command, got service tier {command:?}")
             }
+            Some(CommandItem::TuiRenderMode(mode)) => {
+                panic!("expected init command, got TUI render mode {mode:?}")
+            }
             None => panic!("expected a selected command for exact match"),
         }
+    }
+
+    #[test]
+    fn tui_command_argument_hint_snapshot() {
+        let mut popup = CommandPopup::new(CommandPopupFlags::default(), Vec::new());
+        popup.on_composer_text_change("/tui".to_string());
+
+        let width = 72;
+        let area = Rect::new(
+            /*x*/ 0,
+            /*y*/ 0,
+            width,
+            popup.calculate_required_height(width),
+        );
+        let mut buf = Buffer::empty(area);
+        popup.render_ref(area, &mut buf);
+
+        insta::assert_snapshot!("command_popup_tui_argument_hint", format!("{buf:?}"));
+    }
+
+    #[test]
+    fn tui_render_mode_argument_popup_snapshot() {
+        let mut popup = CommandPopup::new(CommandPopupFlags::default(), Vec::new());
+        popup.on_composer_text_change("/tui ".to_string());
+
+        assert_eq!(
+            popup.filtered_items(),
+            vec![
+                CommandItem::TuiRenderMode(TuiRenderModeArgument::Inline),
+                CommandItem::TuiRenderMode(TuiRenderModeArgument::Fullscreen),
+            ]
+        );
+        let width = 72;
+        let area = Rect::new(
+            /*x*/ 0,
+            /*y*/ 0,
+            width,
+            popup.calculate_required_height(width),
+        );
+        let mut buf = Buffer::empty(area);
+        let hits = popup.render_with_fullscreen_hits(area, &mut buf);
+
+        assert_eq!(hits.len(), 2);
+        assert_eq!(
+            hits.iter()
+                .map(|hit| hit.item_id.as_str())
+                .collect::<Vec<_>>(),
+            vec![
+                "command-tui-render-mode:6:inline",
+                "command-tui-render-mode:10:fullscreen",
+            ]
+        );
+        insta::assert_snapshot!(
+            "command_popup_tui_render_mode_arguments",
+            format!("{buf:?}")
+        );
     }
 
     #[test]
@@ -331,6 +515,9 @@ mod tests {
             Some(CommandItem::Builtin(cmd)) => assert_eq!(cmd.command(), "model"),
             Some(CommandItem::ServiceTier(command)) => {
                 panic!("expected model command, got service tier {command:?}")
+            }
+            Some(CommandItem::TuiRenderMode(mode)) => {
+                panic!("expected model command, got TUI render mode {mode:?}")
             }
             None => panic!("expected at least one match for '/mo'"),
         }
@@ -380,6 +567,7 @@ mod tests {
             .map(|item| match item {
                 CommandItem::Builtin(cmd) => cmd.command().to_string(),
                 CommandItem::ServiceTier(command) => command.name,
+                CommandItem::TuiRenderMode(mode) => mode.as_str().to_string(),
             })
             .collect();
         assert_eq!(
@@ -443,6 +631,7 @@ mod tests {
             .map(|item| match item {
                 CommandItem::Builtin(cmd) => cmd.command().to_string(),
                 CommandItem::ServiceTier(command) => command.name,
+                CommandItem::TuiRenderMode(mode) => mode.as_str().to_string(),
             })
             .collect();
         assert!(
@@ -484,6 +673,32 @@ mod tests {
     }
 
     #[test]
+    fn fullscreen_hits_activate_by_stable_command_id() {
+        let mut popup = CommandPopup::new(CommandPopupFlags::default(), Vec::new());
+        popup.on_composer_text_change("/tu".to_string());
+        let width = 72;
+        let area = Rect::new(
+            /*x*/ 4,
+            /*y*/ 6,
+            width,
+            popup.calculate_required_height(width),
+        );
+        let mut buf = Buffer::empty(Rect::new(0, 0, 90, 20));
+
+        let hits = popup.render_with_fullscreen_hits(area, &mut buf);
+        let tui_id = CommandItem::Builtin(SlashCommand::Tui).fullscreen_item_id();
+
+        assert_eq!(hits.len(), 1);
+        assert_eq!(hits[0].item_id, tui_id);
+        assert!(popup.select_fullscreen_item(hits[0].item_id.as_str()));
+        assert_eq!(
+            popup.selected_item(),
+            Some(CommandItem::Builtin(SlashCommand::Tui))
+        );
+        assert!(!popup.select_fullscreen_item("stale-command"));
+    }
+
+    #[test]
     fn quit_hidden_in_empty_filter_but_shown_for_prefix() {
         let mut popup = CommandPopup::new(CommandPopupFlags::default(), Vec::new());
         popup.on_composer_text_change("/".to_string());
@@ -518,6 +733,7 @@ mod tests {
             .map(|item| match item {
                 CommandItem::Builtin(cmd) => cmd.command().to_string(),
                 CommandItem::ServiceTier(command) => command.name,
+                CommandItem::TuiRenderMode(mode) => mode.as_str().to_string(),
             })
             .collect();
         assert!(
@@ -550,6 +766,9 @@ mod tests {
             Some(CommandItem::ServiceTier(command)) => {
                 panic!("expected plan command, got service tier {command:?}")
             }
+            Some(CommandItem::TuiRenderMode(mode)) => {
+                panic!("expected plan command, got TUI render mode {mode:?}")
+            }
             other => panic!("expected plan to be selected for exact match, got {other:?}"),
         }
     }
@@ -579,6 +798,7 @@ mod tests {
             .map(|item| match item {
                 CommandItem::Builtin(cmd) => cmd.command().to_string(),
                 CommandItem::ServiceTier(command) => command.name,
+                CommandItem::TuiRenderMode(mode) => mode.as_str().to_string(),
             })
             .collect();
         assert!(
@@ -611,6 +831,9 @@ mod tests {
             Some(CommandItem::ServiceTier(command)) => {
                 panic!("expected personality command, got service tier {command:?}")
             }
+            Some(CommandItem::TuiRenderMode(mode)) => {
+                panic!("expected personality command, got TUI render mode {mode:?}")
+            }
             other => panic!("expected personality to be selected for exact match, got {other:?}"),
         }
     }
@@ -624,6 +847,7 @@ mod tests {
             .map(|item| match item {
                 CommandItem::Builtin(cmd) => cmd.command().to_string(),
                 CommandItem::ServiceTier(command) => command.name,
+                CommandItem::TuiRenderMode(mode) => mode.as_str().to_string(),
             })
             .collect();
 

@@ -8,6 +8,8 @@ use crossterm::event::KeyEvent;
 use std::time::Instant;
 
 use super::CancellationEvent;
+use super::FullscreenPopupRowHit;
+use super::FullscreenPopupScrollDirection;
 
 /// Reason an active bottom-pane view finished.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -54,6 +56,21 @@ pub(crate) trait BottomPaneView: Renderable {
     /// across external refreshes.
     fn selected_index(&self) -> Option<usize> {
         None
+    }
+
+    /// Returns exact item rectangles captured by the most recent fullscreen render.
+    fn fullscreen_popup_rows(&self) -> Vec<FullscreenPopupRowHit> {
+        Vec::new()
+    }
+
+    /// Revalidates and activates a fullscreen list item by stable semantic identity.
+    fn activate_fullscreen_popup_item(&mut self, _item_id: &str) -> bool {
+        false
+    }
+
+    /// Moves the active list selection in response to a fullscreen wheel event.
+    fn scroll_fullscreen_popup(&mut self, _direction: FullscreenPopupScrollDirection) -> bool {
+        false
     }
 
     /// Apply a matching background suggestion when this view supports text prefills.

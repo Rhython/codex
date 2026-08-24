@@ -4,11 +4,20 @@
 //! events as transcript cells.
 
 use super::*;
+use crate::history_cell::OutputBlockLifecycle;
 use codex_utils_path_uri::LegacyAppPathString;
 
 impl ChatWidget {
-    pub(super) fn on_patch_apply_begin(&mut self, changes: HashMap<PathBuf, FileChange>) {
-        self.add_to_history(history_cell::new_patch_event(changes, &self.config.cwd));
+    pub(super) fn on_patch_apply_begin(
+        &mut self,
+        call_id: String,
+        changes: HashMap<PathBuf, FileChange>,
+    ) {
+        self.add_to_history(history_cell::new_patch_event_with_id(
+            call_id,
+            changes,
+            &self.config.cwd,
+        ));
     }
 
     pub(super) fn on_view_image_tool_call(&mut self, path: LegacyAppPathString) {
@@ -108,7 +117,7 @@ impl ChatWidget {
         self.transcript.had_work_activity = true;
     }
 
-    pub(super) fn on_collab_event(&mut self, cell: PlainHistoryCell) {
+    pub(super) fn on_collab_event(&mut self, cell: impl HistoryCell + 'static) {
         self.flush_answer_stream_with_separator();
         self.add_to_history(cell);
         self.request_redraw();
@@ -152,14 +161,35 @@ impl ChatWidget {
     }
 
     pub(crate) fn handle_file_change_completed_now(&mut self, item: ThreadItem) {
-        let ThreadItem::FileChange { status, .. } = item else {
+        let ThreadItem::FileChange {
+            id,
+            changes,
+            status,
+            ..
+        } = item
+        else {
             return;
         };
-        // If the patch was successful, just let the "Edited" block stand.
-        // Otherwise, add a failure block.
-        if matches!(status, codex_app_server_protocol::PatchApplyStatus::Failed) {
-            self.add_to_history(history_cell::new_patch_apply_failure(String::new()));
-        }
+        let lifecycle = match status {
+            codex_app_server_protocol::PatchApplyStatus::InProgress => {
+                OutputBlockLifecycle::Running
+            }
+            codex_app_server_protocol::PatchApplyStatus::Completed => {
+                OutputBlockLifecycle::Succeeded
+            }
+            codex_app_server_protocol::PatchApplyStatus::Failed => {
+                OutputBlockLifecycle::Failed { exit_code: None }
+            }
+            codex_app_server_protocol::PatchApplyStatus::Declined => {
+                OutputBlockLifecycle::Cancelled
+            }
+        };
+        self.add_to_history(history_cell::new_patch_completion_event(
+            id,
+            file_update_changes_to_display(changes),
+            &self.config.cwd,
+            lifecycle,
+        ));
         // Mark that actual work was done (patch applied)
         self.transcript.had_work_activity = true;
     }

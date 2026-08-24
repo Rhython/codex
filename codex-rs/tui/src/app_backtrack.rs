@@ -95,7 +95,110 @@ impl App {
         app_server: &mut AppServerSession,
         event: TuiEvent,
     ) -> Result<bool> {
-        self.handle_legacy_transcript_event(tui, app_server, event)
+        if let TuiEvent::Key(key_event) = &event
+            && let Some(Overlay::Transcript(overlay)) = self.overlay.as_ref()
+            && !overlay.is_search_input_active()
+            && (overlay.should_load_older(*key_event)
+                || (self.backtrack.overlay_preview_active
+                    && self.backtrack.nth_user_message == 0
+                    && matches!(key_event.code, KeyCode::Esc | KeyCode::Left)
+                    && matches!(key_event.kind, KeyEventKind::Press | KeyEventKind::Repeat)))
+            && let Some(thread_id) = self.chat_widget.thread_id()
+            && app_server.has_older_history(thread_id)
+            && self.request_older_history_page(app_server, thread_id)
+        {
+            if let Some(Overlay::Transcript(overlay)) = self.overlay.as_mut() {
+                overlay.set_history_state(if overlay.should_load_from_start(*key_event) {
+                    TranscriptHistoryState::LoadingBeginning
+                } else {
+                    TranscriptHistoryState::LoadingOlder
+                });
+            }
+            tui.frame_requester().schedule_frame();
+        }
+        if matches!(
+            self.overlay.as_ref(),
+            Some(Overlay::Transcript(overlay)) if overlay.is_search_input_active()
+        ) {
+            self.overlay_forward_event(tui, event)?;
+            return Ok(true);
+        }
+        if self.config.tui_render_mode == codex_protocol::config_types::TuiRenderMode::Fullscreen
+            && let TuiEvent::Key(key_event) = &event
+        {
+            let requests_native_scrollback = matches!(
+                self.overlay.as_ref(),
+                Some(Overlay::Transcript(overlay))
+                    if overlay.requests_native_scrollback(*key_event)
+            );
+            if requests_native_scrollback {
+                self.open_transcript_in_native_scrollback(tui, app_server)
+                    .await;
+                return Ok(true);
+            }
+            let requests_external_editor = matches!(
+                self.overlay.as_ref(),
+                Some(Overlay::Transcript(overlay))
+                    if overlay.requests_external_editor(*key_event)
+            );
+            if requests_external_editor {
+                self.open_transcript_in_editor(tui, app_server).await;
+                return Ok(true);
+            }
+        }
+        if self.backtrack.overlay_preview_active {
+            match event {
+                TuiEvent::Key(KeyEvent {
+                    code: KeyCode::Esc,
+                    kind: KeyEventKind::Press | KeyEventKind::Repeat,
+                    ..
+                }) => {
+                    self.overlay_step_backtrack(tui, event)?;
+                    Ok(true)
+                }
+                TuiEvent::Key(KeyEvent {
+                    code: KeyCode::Left,
+                    kind: KeyEventKind::Press | KeyEventKind::Repeat,
+                    ..
+                }) => {
+                    self.overlay_step_backtrack(tui, event)?;
+                    Ok(true)
+                }
+                TuiEvent::Key(KeyEvent {
+                    code: KeyCode::Right,
+                    kind: KeyEventKind::Press | KeyEventKind::Repeat,
+                    ..
+                }) => {
+                    self.overlay_step_backtrack_forward(tui, event)?;
+                    Ok(true)
+                }
+                TuiEvent::Key(KeyEvent {
+                    code: KeyCode::Enter,
+                    kind: KeyEventKind::Press,
+                    ..
+                }) => {
+                    self.overlay_confirm_backtrack(tui);
+                    Ok(true)
+                }
+                _ => {
+                    self.overlay_forward_event(tui, event)?;
+                    Ok(true)
+                }
+            }
+        } else if let TuiEvent::Key(KeyEvent {
+            code: KeyCode::Esc,
+            kind: KeyEventKind::Press | KeyEventKind::Repeat,
+            ..
+        }) = event
+        {
+            // First Esc in transcript overlay: begin backtrack preview at latest user message.
+            self.begin_overlay_backtrack_preview(tui);
+            Ok(true)
+        } else {
+            // Not in backtrack mode: forward events to the overlay widget.
+            self.overlay_forward_event(tui, event)?;
+            Ok(true)
+        }
     }
 
     /// Handle global Esc presses for backtracking when no overlay is present.
@@ -147,10 +250,15 @@ impl App {
     /// Open transcript overlay (enters alternate screen and shows full transcript).
     pub(crate) fn open_transcript_overlay(&mut self, tui: &mut tui::Tui) {
         let _ = tui.enter_alt_screen();
-        self.overlay = Some(Overlay::new_transcript(
-            self.transcript_cells.clone(),
-            self.keymap.pager.clone(),
-        ));
+        let mut overlay =
+            Overlay::new_transcript(self.transcript_cells.clone(), self.keymap.pager.clone());
+        if let Overlay::Transcript(transcript) = &mut overlay {
+            transcript.set_fullscreen_review_actions_enabled(
+                self.config.tui_render_mode
+                    == codex_protocol::config_types::TuiRenderMode::Fullscreen,
+            );
+        }
+        self.overlay = Some(overlay);
         if self.scrollback_has_older_history
             && let Some(Overlay::Transcript(overlay)) = self.overlay.as_mut()
         {
@@ -317,6 +425,9 @@ impl App {
                     chat_widget.active_cell_transcript_hyperlink_lines(w)
                 });
                 t.render(frame.area(), frame.buffer);
+                if let Some(position) = t.cursor_position(frame.area()) {
+                    frame.set_cursor_position(position);
+                }
             })?;
             let close_overlay = t.is_done();
             if !close_overlay

@@ -94,6 +94,15 @@ impl AgentNavigationState {
         self.parent_owned_threads.contains(&thread_id)
     }
 
+    /// Returns whether terminal liveness has been observed for a tracked thread.
+    ///
+    /// Fullscreen presentation uses this to distinguish a stopped displayed thread from a thread
+    /// that is merely waiting between turns. The stopped set remains owned here so render code
+    /// cannot accidentally revive a thread while deriving its status.
+    pub(crate) fn is_stopped(&self, thread_id: ThreadId) -> bool {
+        self.stopped_threads.contains(&thread_id)
+    }
+
     /// Marks a spawned child thread as view-only for direct user instructions.
     pub(crate) fn mark_parent_owned(&mut self, thread_id: ThreadId) {
         self.parent_owned_threads.insert(thread_id);

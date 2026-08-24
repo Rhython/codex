@@ -175,17 +175,22 @@ impl App {
         self.reset_external_editor_state(tui);
 
         match editor_result {
-            Ok(new_text) => {
+            Ok(Ok(new_text)) => {
                 // Trim trailing whitespace
                 let cleaned = new_text.trim_end().to_string();
                 self.chat_widget.apply_external_edit(cleaned);
             }
-            Err(err) => {
+            Ok(Err(err)) => {
                 self.chat_widget
                     .add_to_history(history_cell::new_error_event(format!(
                         "Failed to open editor: {err}",
                     )));
             }
+            Err(err) => self
+                .chat_widget
+                .add_to_history(history_cell::new_error_event(format!(
+                    "Failed to restore terminal for editor: {err}",
+                ))),
         }
         tui.frame_requester().schedule_frame();
     }
@@ -217,6 +222,11 @@ impl App {
             self.chat_widget.set_raw_output_mode_and_notify(enabled);
         } else {
             self.chat_widget.set_raw_output_mode(enabled);
+        }
+        if self.fullscreen_enabled() {
+            self.reflow_fullscreen_viewport();
+            tui.frame_requester().schedule_frame();
+            return;
         }
         let terminal_width = tui.terminal.last_known_screen_size.into();
         if let Err(err) = self.reflow_transcript_now(tui, terminal_width) {

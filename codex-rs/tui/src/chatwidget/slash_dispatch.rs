@@ -438,6 +438,10 @@ impl ChatWidget {
                 let enabled = self.toggle_raw_output_mode_and_notify();
                 self.emit_raw_output_mode_changed(enabled);
             }
+            SlashCommand::Tui => {
+                self.app_event_tx
+                    .send(AppEvent::TuiRenderModeRequested { mode: None });
+            }
             SlashCommand::Diff => {
                 self.add_diff_in_progress();
                 let tx = self.app_event_tx.clone();
@@ -790,6 +794,20 @@ impl ChatWidget {
                 }
                 _ => self.add_error_message(RAW_USAGE.to_string()),
             },
+            SlashCommand::Tui => {
+                let mode = match trimmed.to_ascii_lowercase().as_str() {
+                    "fullscreen" => Some(codex_protocol::config_types::TuiRenderMode::Fullscreen),
+                    "inline" | "default" => {
+                        Some(codex_protocol::config_types::TuiRenderMode::Inline)
+                    }
+                    _ => {
+                        self.add_error_message("Usage: /tui [fullscreen|inline]".to_string());
+                        return;
+                    }
+                };
+                self.app_event_tx
+                    .send(AppEvent::TuiRenderModeRequested { mode });
+            }
             SlashCommand::Rename if !trimmed.is_empty() => {
                 if !self.ensure_thread_rename_allowed() {
                     return;
@@ -1179,6 +1197,7 @@ impl ChatWidget {
             | SlashCommand::Rollout
             | SlashCommand::Copy
             | SlashCommand::Raw
+            | SlashCommand::Tui
             | SlashCommand::Vim
             | SlashCommand::Diff
             | SlashCommand::App

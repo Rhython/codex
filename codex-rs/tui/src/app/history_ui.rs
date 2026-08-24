@@ -35,7 +35,7 @@ impl App {
             t.insert_cell(cell.clone());
             tui.frame_requester().schedule_frame();
         }
-        self.transcript_cells.push(cell.clone());
+        self.push_transcript_cell(cell.clone());
         let width = self
             .chat_widget
             .history_wrap_width(tui.terminal.last_known_screen_size.width);
@@ -52,6 +52,12 @@ impl App {
                 cell: Arc::downgrade(&cell),
                 lines: lines.clone(),
             });
+        }
+        if self.fullscreen_enabled() {
+            self.last_rendered_history_tail = None;
+            tui.frame_requester().schedule_frame();
+            self.chat_widget.request_pending_usage_output_insertion();
+            return;
         }
         if self.initial_history_replay_buffer.as_ref().is_some() {
             self.insert_history_cell_lines_with_initial_replay_buffer(tui, cell.as_ref(), width);
@@ -125,6 +131,14 @@ impl App {
             .history_wrap_width(tui.terminal.last_known_screen_size.width);
         let updated_lines = status_cell
             .display_hyperlink_lines_for_mode(width, self.chat_widget.history_render_mode());
+        if self.fullscreen_enabled() {
+            if let Some(status_history) = self.last_thread_usage_status_cell.as_mut() {
+                status_history.lines = updated_lines;
+            }
+            self.pending_thread_usage_history_refresh = false;
+            tui.frame_requester().schedule_frame();
+            return Ok(());
+        }
         if updated_lines == status_history.lines {
             self.pending_thread_usage_history_refresh = false;
             return Ok(());
@@ -272,6 +286,14 @@ impl App {
             .chat_widget
             .history_wrap_width(tui.terminal.last_known_screen_size.width);
         let header_lines = self.clear_ui_header_lines(width);
+        if self.fullscreen_enabled() {
+            if !header_lines.is_empty() {
+                self.transcript_cells
+                    .push(Arc::new(history_cell::PlainHistoryCell::new(header_lines)));
+                tui.frame_requester().schedule_frame();
+            }
+            return;
+        }
         if !header_lines.is_empty() {
             tui.insert_history_lines(header_lines);
             self.has_emitted_history_lines = true;
@@ -317,7 +339,7 @@ impl App {
 
     pub(super) fn reset_transcript_state_after_clear(&mut self) {
         self.overlay = None;
-        self.transcript_cells.clear();
+        self.clear_transcript_cells();
         self.last_rendered_history_tail = None;
         self.last_thread_usage_status_cell = None;
         self.pending_thread_usage_history_refresh = false;
@@ -331,6 +353,7 @@ impl App {
         self.backtrack = BacktrackState::default();
         self.backtrack_render_pending = false;
         self.skill_load_warnings.clear();
+        self.fullscreen.invalidate_layout();
     }
 }
 

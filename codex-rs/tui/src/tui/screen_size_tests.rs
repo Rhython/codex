@@ -63,3 +63,23 @@ async fn entering_alternate_screen_updates_cached_screen_size() {
     assert_eq!(tui.terminal.last_known_screen_size, screen_size);
     tui.leave_alt_screen().expect("leave alternate screen");
 }
+
+#[tokio::test]
+async fn nested_alternate_screen_owners_leave_on_final_release() {
+    let mut tui = crate::tui::test_support::make_test_tui().expect("test tui");
+
+    tui.enter_alt_screen().expect("enter main alternate screen");
+    tui.set_mouse_capture_enabled(/*enabled*/ true)
+        .expect("enable mouse capture");
+    assert!(tui.mouse_capture_active);
+    tui.enter_alt_screen()
+        .expect("enter overlay alternate screen");
+    tui.leave_alt_screen()
+        .expect("leave overlay alternate screen");
+    assert!(tui.is_alt_screen_active());
+    assert!(tui.mouse_capture_active);
+
+    tui.leave_alt_screen().expect("leave main alternate screen");
+    assert!(!tui.is_alt_screen_active());
+    assert!(!tui.mouse_capture_active);
+}

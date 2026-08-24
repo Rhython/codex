@@ -1721,7 +1721,7 @@ async fn apply_patch_events_emit_history_cells() {
         16 +line 16
     ");
 
-    // 3) End apply success -> success cell
+    // 3) End apply success -> fullscreen-only lifecycle fragment
     let mut end_changes = HashMap::new();
     end_changes.insert(
         PathBuf::from("foo.txt"),
@@ -1737,9 +1737,10 @@ async fn apply_patch_events_emit_history_cells() {
         AppServerPatchApplyStatus::Completed,
     );
     let cells = drain_insert_history(&mut rx);
+    assert_eq!(cells.len(), 1);
     assert!(
-        cells.is_empty(),
-        "no success cell should be emitted anymore"
+        cells[0].is_empty(),
+        "successful completion must remain invisible in inline mode"
     );
 }
 

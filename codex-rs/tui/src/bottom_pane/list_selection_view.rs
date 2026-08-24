@@ -11,6 +11,7 @@ use ratatui::text::Line;
 use ratatui::text::Span;
 use ratatui::widgets::Paragraph;
 use ratatui::widgets::Widget;
+use std::cell::RefCell;
 
 use super::selection_popup_common::render_menu_surface;
 use super::selection_popup_common::wrap_styled_line;
@@ -24,6 +25,9 @@ use crate::render::renderable::ColumnRenderable;
 use crate::render::renderable::Renderable;
 
 use super::CancellationEvent;
+use super::FullscreenPopupItemId;
+use super::FullscreenPopupRowHit;
+use super::FullscreenPopupScrollDirection;
 use super::bottom_pane_view::BottomPaneView;
 use super::bottom_pane_view::ViewCompletion;
 use super::popup_consts::MAX_POPUP_ROWS;
@@ -32,8 +36,8 @@ use super::selection_popup_common::ColumnWidthConfig;
 pub(crate) use super::selection_popup_common::ColumnWidthMode;
 use super::selection_popup_common::GenericDisplayRow;
 use super::selection_popup_common::measure_rows_height_with_col_width_mode;
-use super::selection_popup_common::render_rows_single_line_with_col_width_mode;
-use super::selection_popup_common::render_rows_with_col_width_mode;
+use super::selection_popup_common::render_rows_single_line_with_col_width_mode_and_hits;
+use super::selection_popup_common::render_rows_with_col_width_mode_and_hits;
 pub(crate) use super::selection_row_layout::SelectionDescriptionLayout;
 use super::selection_tabs::SelectionTab;
 use super::selection_tabs::render_tab_bar;
@@ -294,6 +298,7 @@ pub(crate) struct ListSelectionView {
     /// Called when the picker is dismissed via Esc/Ctrl+C without selecting.
     on_cancel: OnCancelCallback,
     keymap: ListKeymap,
+    rendered_popup_hits: RefCell<Vec<FullscreenPopupRowHit>>,
 }
 
 const SELECTION_TOGGLE_ON_PREFIX: &str = "[*] ";
@@ -426,6 +431,7 @@ impl ListSelectionView {
             allow_cancel: params.allow_cancel,
             on_cancel: params.on_cancel,
             keymap,
+            rendered_popup_hits: RefCell::new(Vec::new()),
         };
         s.apply_filter();
         if s.tabs_enabled() && !has_initial_selected_idx && s.state.selected_idx.is_none() {
@@ -832,6 +838,48 @@ impl ListSelectionView {
         }
     }
 
+    fn fullscreen_item_id_for_visible(
+        &self,
+        visible_index: usize,
+    ) -> Option<FullscreenPopupItemId> {
+        let actual_index = *self.filtered_indices.get(visible_index)?;
+        let item = self.active_items().get(actual_index)?;
+        let actual_index = actual_index.to_string();
+        Some(FullscreenPopupItemId::from_parts(
+            "list-selection",
+            &[
+                self.view_id.unwrap_or_default(),
+                self.active_tab_id().unwrap_or_default(),
+                &actual_index,
+                &item.name,
+                item.search_value.as_deref().unwrap_or_default(),
+            ],
+        ))
+    }
+
+    fn activate_fullscreen_item(&mut self, item_id: &str) -> bool {
+        let Some(visible_index) = (0..self.filtered_indices.len()).find(|visible_index| {
+            self.fullscreen_item_id_for_visible(*visible_index)
+                .is_some_and(|candidate| candidate.as_str() == item_id)
+        }) else {
+            return false;
+        };
+        if self.visible_idx_is_disabled(visible_index) {
+            return false;
+        }
+        let before = self.selected_actual_idx();
+        self.state.selected_idx = Some(visible_index);
+        self.state.ensure_visible(
+            self.visible_len(),
+            Self::max_visible_rows(self.visible_len()),
+        );
+        if self.selected_actual_idx() != before {
+            self.fire_selection_changed();
+        }
+        self.accept();
+        true
+    }
+
     #[cfg(test)]
     pub(crate) fn set_search_query(&mut self, query: String) {
         self.search_query = query;
@@ -1123,6 +1171,22 @@ impl BottomPaneView for ListSelectionView {
         self.selected_actual_idx()
     }
 
+    fn fullscreen_popup_rows(&self) -> Vec<FullscreenPopupRowHit> {
+        self.rendered_popup_hits.borrow().clone()
+    }
+
+    fn activate_fullscreen_popup_item(&mut self, item_id: &str) -> bool {
+        self.activate_fullscreen_item(item_id)
+    }
+
+    fn scroll_fullscreen_popup(&mut self, direction: FullscreenPopupScrollDirection) -> bool {
+        match direction {
+            FullscreenPopupScrollDirection::Up => self.move_up(),
+            FullscreenPopupScrollDirection::Down => self.move_down(),
+        }
+        true
+    }
+
     fn active_tab_id(&self) -> Option<&str> {
         ListSelectionView::active_tab_id(self)
     }
@@ -1204,7 +1268,7 @@ impl Renderable for ListSelectionView {
     }
 
     fn render(&self, area: Rect, buf: &mut Buffer) {
-        self.rendered_item_count.set(0);
+        self.rendered_popup_hits.borrow_mut().clear();
         if area.height == 0 || area.width == 0 {
             return;
         }
@@ -1324,8 +1388,8 @@ impl Renderable for ListSelectionView {
                 width: effective_rows_width.max(1),
                 height: list_area.height,
             };
-            let rendered_rows = match self.row_display {
-                SelectionRowDisplay::Wrapped => render_rows_with_col_width_mode(
+            let row_hits = match self.row_display {
+                SelectionRowDisplay::Wrapped => render_rows_with_col_width_mode_and_hits(
                     render_area,
                     buf,
                     &rows,
@@ -1334,17 +1398,25 @@ impl Renderable for ListSelectionView {
                     "no matches",
                     column_width,
                 ),
-                SelectionRowDisplay::SingleLine => render_rows_single_line_with_col_width_mode(
-                    render_area,
-                    buf,
-                    &rows,
-                    &self.state,
-                    render_area.height as usize,
-                    "no matches",
-                    column_width,
-                ),
+                SelectionRowDisplay::SingleLine => {
+                    render_rows_single_line_with_col_width_mode_and_hits(
+                        render_area,
+                        buf,
+                        &rows,
+                        &self.state,
+                        render_area.height as usize,
+                        "no matches",
+                        column_width,
+                    )
+                }
             };
-            self.rendered_item_count.set(rendered_rows.items);
+            *self.rendered_popup_hits.borrow_mut() = row_hits
+                .into_iter()
+                .filter_map(|hit| {
+                    self.fullscreen_item_id_for_visible(hit.item_index)
+                        .map(|item_id| FullscreenPopupRowHit::new(hit.rect, item_id))
+                })
+                .collect();
         }
 
         // -- Side content (preview panel) --
@@ -1446,6 +1518,10 @@ impl ListSelectionView {
         self.rendered_item_count.get()
     }
 }
+
+#[cfg(test)]
+#[path = "list_selection_view_fullscreen_mouse_tests.rs"]
+mod fullscreen_mouse_tests;
 
 #[cfg(test)]
 mod tests {

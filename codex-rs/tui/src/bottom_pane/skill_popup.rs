@@ -7,10 +7,12 @@ use ratatui::text::Line;
 use ratatui::widgets::Widget;
 use ratatui::widgets::WidgetRef;
 
+use super::FullscreenPopupItemId;
+use super::FullscreenPopupRowHit;
 use super::popup_consts::MAX_POPUP_ROWS;
 use super::scroll_state::ScrollState;
 use super::selection_popup_common::GenericDisplayRow;
-use super::selection_popup_common::render_rows_single_line;
+use super::selection_popup_common::render_rows_single_line_with_hits;
 use crate::key_hint;
 use crate::render::Insets;
 use crate::render::RectExt;
@@ -196,23 +198,35 @@ impl SkillPopup {
 
         out
     }
-}
 
-impl WidgetRef for SkillPopup {
-    fn render_ref(&self, area: Rect, buf: &mut Buffer) {
-        let (list_area, hint_area) = if area.height > 2 {
-            let [list_area, _spacer_area, hint_area] = Layout::vertical([
-                Constraint::Length(area.height - 2),
-                Constraint::Length(1),
-                Constraint::Length(1),
-            ])
-            .areas(area);
-            (list_area, Some(hint_area))
-        } else {
-            (area, None)
+    pub(crate) fn select_fullscreen_item(&mut self, item_id: &str) -> bool {
+        let filtered_items = self.filtered_items();
+        let Some(index) = filtered_items.iter().position(|mention_index| {
+            mention_fullscreen_id(&self.mentions[*mention_index]).as_str() == item_id
+        }) else {
+            return false;
         };
-        let rows = self.rows_from_matches(self.filtered());
-        render_rows_single_line(
+        self.state.selected_idx = Some(index);
+        self.state.ensure_visible(
+            filtered_items.len(),
+            MAX_POPUP_ROWS.min(filtered_items.len()),
+        );
+        true
+    }
+
+    pub(crate) fn render_with_fullscreen_hits(
+        &self,
+        area: Rect,
+        buf: &mut Buffer,
+    ) -> Vec<FullscreenPopupRowHit> {
+        let matches = self.filtered();
+        let mention_indices = matches
+            .iter()
+            .map(|(mention_index, _, _)| *mention_index)
+            .collect::<Vec<_>>();
+        let rows = self.rows_from_matches(matches);
+        let (list_area, hint_area) = skill_popup_areas(area);
+        let hits = render_rows_single_line_with_hits(
             list_area.inset(Insets::tlbr(
                 /*top*/ 0, /*left*/ 2, /*bottom*/ 0, /*right*/ 0,
             )),
@@ -221,7 +235,16 @@ impl WidgetRef for SkillPopup {
             &self.state,
             MAX_POPUP_ROWS,
             "no matches",
-        );
+        )
+        .into_iter()
+        .filter_map(|hit| {
+            mention_indices
+                .get(hit.item_index)
+                .and_then(|mention_index| self.mentions.get(*mention_index))
+                .map(mention_fullscreen_id)
+                .map(|item_id| FullscreenPopupRowHit::new(hit.rect, item_id))
+        })
+        .collect();
         if let Some(hint_area) = hint_area {
             let hint_area = Rect {
                 x: hint_area.x + 2,
@@ -231,7 +254,38 @@ impl WidgetRef for SkillPopup {
             };
             skill_popup_hint_line().render(hint_area, buf);
         }
+        hits
     }
+}
+
+impl WidgetRef for SkillPopup {
+    fn render_ref(&self, area: Rect, buf: &mut Buffer) {
+        self.render_with_fullscreen_hits(area, buf);
+    }
+}
+
+fn skill_popup_areas(area: Rect) -> (Rect, Option<Rect>) {
+    if area.height > 2 {
+        let [list_area, _spacer_area, hint_area] = Layout::vertical([
+            Constraint::Length(area.height - 2),
+            Constraint::Length(1),
+            Constraint::Length(1),
+        ])
+        .areas(area);
+        (list_area, Some(hint_area))
+    } else {
+        (area, None)
+    }
+}
+
+fn mention_fullscreen_id(mention: &MentionItem) -> FullscreenPopupItemId {
+    FullscreenPopupItemId::from_parts(
+        "mention",
+        &[
+            &mention.insert_text,
+            mention.path.as_deref().unwrap_or_default(),
+        ],
+    )
 }
 
 fn skill_popup_hint_line() -> Line<'static> {
@@ -329,6 +383,28 @@ mod tests {
         }
 
         insta::assert_snapshot!("skill_popup_scrolled", render_popup(&popup, /*width*/ 72));
+    }
+
+    #[test]
+    fn fullscreen_skill_hits_use_mention_identity() {
+        let mut popup = SkillPopup::new((0..3).map(mention_item).collect());
+        let area = Rect::new(
+            /*x*/ 1,
+            /*y*/ 3,
+            /*width*/ 50,
+            popup.calculate_required_height(/*width*/ 50),
+        );
+        let mut buf = Buffer::empty(Rect::new(0, 0, 60, 16));
+
+        let hits = popup.render_with_fullscreen_hits(area, &mut buf);
+        assert_eq!(hits.len(), 3);
+        assert!(popup.select_fullscreen_item(hits[1].item_id.as_str()));
+        assert_eq!(
+            popup
+                .selected_mention()
+                .map(|mention| mention.insert_text.as_str()),
+            Some("$mention-01")
+        );
     }
 
     #[test]

@@ -241,6 +241,10 @@ impl HistoryCell for ExecCell {
     fn raw_lines(&self) -> Vec<Line<'static>> {
         plain_lines(self.transcript_lines(u16::MAX))
     }
+
+    fn fullscreen_output_block(&self) -> Option<&dyn crate::history_cell::FullscreenOutputBlock> {
+        Some(self)
+    }
 }
 
 impl ExecCell {

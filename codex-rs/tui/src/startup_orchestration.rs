@@ -313,7 +313,7 @@ pub(super) async fn run_main_inner(
                         .with_restored(|| {
                             oss_selection::select_oss_provider(lmstudio_status, ollama_status)
                         })
-                        .await?
+                        .await??
                 }
             };
             let provider = selection.provider;
@@ -428,7 +428,7 @@ pub(super) async fn run_main_inner(
         Ok(Ok(otel)) => otel,
         Ok(Err(e)) => {
             startup_draft.flush_pending_events().await?;
-            startup_draft
+            let _ = startup_draft
                 .tui_mut()
                 .with_restored(|| async {
                     #[allow(clippy::print_stderr)]
@@ -574,7 +574,7 @@ pub(super) async fn run_main_inner(
                 crossterm::terminal::disable_raw_mode()?;
                 ensure_oss_provider_ready(provider_id, &config).await
             })
-            .await?;
+            .await??;
     }
 
     let otel_logger_layer = otel.as_ref().and_then(|o| o.logger_layer());

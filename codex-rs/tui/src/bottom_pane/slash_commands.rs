@@ -322,6 +322,7 @@ mod tests {
                 SlashCommand::Copy,
                 SlashCommand::Export,
                 SlashCommand::Raw,
+                SlashCommand::Tui,
                 SlashCommand::Diff,
                 SlashCommand::Mention,
                 SlashCommand::Status,

@@ -665,6 +665,101 @@ pub enum AltScreenMode {
     Never,
 }
 
+/// Selects how the primary TUI conversation surface is rendered.
+#[derive(
+    Debug, Serialize, Deserialize, Default, Clone, Copy, PartialEq, Eq, Display, JsonSchema, TS,
+)]
+#[serde(rename_all = "lowercase")]
+#[strum(serialize_all = "lowercase")]
+pub enum TuiRenderMode {
+    /// Render into the terminal's normal scrollback buffer.
+    #[default]
+    Inline,
+    /// Render the conversation in the terminal's alternate screen buffer.
+    Fullscreen,
+}
+
+/// Selects which mouse interactions the fullscreen TUI captures.
+#[derive(
+    Debug,
+    Serialize,
+    Deserialize,
+    Default,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    Display,
+    JsonSchema,
+    TS,
+)]
+#[serde(rename_all = "lowercase")]
+#[strum(serialize_all = "lowercase")]
+pub enum TuiMouseMode {
+    /// Capture scrolling, clicking, dragging, and hover events.
+    #[default]
+    Full,
+    /// Capture mouse reporting but only act on wheel events.
+    Scroll,
+    /// Leave mouse input and native text selection to the terminal.
+    Off,
+}
+
+/// Selects how fullscreen frames are committed to the terminal.
+#[derive(
+    Debug,
+    Serialize,
+    Deserialize,
+    Default,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    Display,
+    JsonSchema,
+    TS,
+)]
+#[serde(rename_all = "lowercase")]
+#[strum(serialize_all = "lowercase")]
+pub enum TuiFullscreenRepaintMode {
+    /// Use incremental updates, with automatic full-repaint recovery when the baseline is stale.
+    #[default]
+    Auto,
+    /// Prefer incremental updates except when recovering from a backend error.
+    Incremental,
+    /// Rewrite the complete viewport on every frame.
+    Full,
+}
+
+/// Selects the initial disclosure policy for fullscreen tool and activity output blocks.
+#[derive(
+    Debug,
+    Serialize,
+    Deserialize,
+    Default,
+    Clone,
+    Copy,
+    PartialEq,
+    Eq,
+    Hash,
+    Display,
+    JsonSchema,
+    TS,
+)]
+#[serde(rename_all = "lowercase")]
+#[strum(serialize_all = "lowercase")]
+pub enum TuiFullscreenOutputBlocksMode {
+    /// Choose disclosure from block status and output kind.
+    #[default]
+    Auto,
+    /// Start output blocks collapsed.
+    Collapsed,
+    /// Start output blocks expanded.
+    Expanded,
+}
+
 /// Initial collaboration mode to use when the TUI starts.
 #[derive(
     Clone, Copy, Debug, Serialize, Deserialize, PartialEq, Eq, Hash, JsonSchema, TS, Default,

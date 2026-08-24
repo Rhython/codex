@@ -485,6 +485,11 @@ pub(crate) enum AppEvent {
         enabled: bool,
     },
 
+    /// Show or change the primary TUI conversation renderer.
+    TuiRenderModeRequested {
+        mode: Option<codex_protocol::config_types::TuiRenderMode>,
+    },
+
     /// Clear the current context, start a fresh session, and submit an initial user message.
     ///
     /// This is the Plan Mode handoff path: the previous thread remains resumable, but the model

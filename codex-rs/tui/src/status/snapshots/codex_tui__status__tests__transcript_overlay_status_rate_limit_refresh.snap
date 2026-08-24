@@ -31,8 +31,8 @@ before:
 ~
 ───────────────────────────────────────────────────────────────────────── 100% ─
  ↑/↓ to scroll   pgup/pgdn to page   home/end to jump
- q close   esc to edit prev
-
+ q to quit   esc to edit prev
+ {/} to prompt
 
 after:
 / T R A N S C R I P T / / / / / / / / / / / / / / / / / / / / / / / / / / / / /
@@ -63,4 +63,5 @@ next message
 ~
 ───────────────────────────────────────────────────────────────────────── 100% ─
  ↑/↓ to scroll   pgup/pgdn to page   home/end to jump
- q close   esc to edit prev
+ q to quit   esc to edit prev
+ {/} to prompt

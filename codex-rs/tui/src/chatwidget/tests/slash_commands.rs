@@ -3732,6 +3732,25 @@ async fn raw_slash_command_reports_usage_for_invalid_arg() {
 }
 
 #[tokio::test]
+async fn tui_slash_command_reports_and_changes_renderer() {
+    let (mut chat, mut rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
+
+    chat.dispatch_command(SlashCommand::Tui);
+    assert_matches!(
+        rx.try_recv(),
+        Ok(AppEvent::TuiRenderModeRequested { mode: None })
+    );
+
+    chat.dispatch_command_with_args(SlashCommand::Tui, "fullscreen".to_string(), Vec::new());
+    assert_matches!(
+        rx.try_recv(),
+        Ok(AppEvent::TuiRenderModeRequested {
+            mode: Some(codex_protocol::config_types::TuiRenderMode::Fullscreen)
+        })
+    );
+}
+
+#[tokio::test]
 async fn compact_queues_user_messages_snapshot() {
     let (mut chat, _rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
     chat.thread_id = Some(ThreadId::new());

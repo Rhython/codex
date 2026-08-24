@@ -9,6 +9,7 @@ use crossterm::event::KeyModifiers;
 use crate::bottom_pane::command_popup::CommandItem;
 use crate::bottom_pane::command_popup::CommandPopup;
 use crate::bottom_pane::command_popup::CommandPopupFlags;
+use crate::bottom_pane::command_popup::TuiRenderModeArgument;
 use crate::bottom_pane::prompt_args::parse_slash_name;
 use crate::bottom_pane::slash_commands::BuiltinCommandFlags;
 use crate::bottom_pane::slash_commands::ServiceTierCommand;
@@ -237,8 +238,10 @@ impl ChatComposer {
         if key_event.code == KeyCode::Esc {
             // Always dismiss the popup without changing the draft.
             let first_line = self.draft.textarea.text().lines().next().unwrap_or("");
+            let cursor = self.draft.textarea.cursor().min(first_line.len());
             self.popups.dismissed_command_token =
-                command_popup_filter_text(first_line, /*cursor*/ 0);
+                tui_render_mode_popup_filter_text(first_line, cursor)
+                    .or_else(|| command_popup_filter_text(first_line, cursor));
             self.popups.active = ActivePopup::None;
             return (InputResult::None, true);
         }
@@ -283,6 +286,10 @@ impl ChatComposer {
                     .unwrap_or_else(|| first_line.clone());
                 popup.on_composer_text_change(filter_text);
                 if let Some(selected_cmd) = popup.selected_item() {
+                    if let CommandItem::TuiRenderMode(mode) = &selected_cmd {
+                        self.complete_selected_tui_render_mode_argument(*mode);
+                        return (InputResult::None, true);
+                    }
                     if selected_command_dispatches_immediately_on_tab(&selected_cmd)
                         && let CommandItem::Builtin(cmd) = &selected_cmd
                     {
@@ -363,6 +370,17 @@ impl ChatComposer {
                 ..
             } => {
                 if let Some(sel) = popup.selected_item() {
+                    if let CommandItem::TuiRenderMode(mode) = &sel {
+                        if self.blocks_direct_input {
+                            return (InputResult::ParentOwnedInputBlocked, true);
+                        }
+                        if self.complete_selected_tui_render_mode_argument(*mode)
+                            && let Some(result) = self.try_dispatch_slash_command_with_args()
+                        {
+                            return (result, true);
+                        }
+                        return self.handle_key_event_without_popup(key_event);
+                    }
                     if self.blocks_direct_input {
                         let command_is_allowed = match &sel {
                             CommandItem::Builtin(cmd) => {
@@ -371,6 +389,7 @@ impl ChatComposer {
                                 )
                             }
                             CommandItem::ServiceTier(_) => false,
+                            CommandItem::TuiRenderMode(_) => false,
                         };
                         if !command_is_allowed {
                             return (InputResult::ParentOwnedInputBlocked, true);
@@ -393,6 +412,9 @@ impl ChatComposer {
                             CommandItem::Builtin(cmd) => InputResult::Command(cmd),
                             CommandItem::ServiceTier(command) => {
                                 InputResult::ServiceTierCommand(command)
+                            }
+                            CommandItem::TuiRenderMode(_) => {
+                                unreachable!("TUI render-mode arguments are handled above")
                             }
                         },
                         true,
@@ -467,6 +489,29 @@ impl ChatComposer {
         self.draft
             .textarea
             .set_cursor(self.draft.textarea.text().len());
+        true
+    }
+
+    fn complete_selected_tui_render_mode_argument(&mut self, mode: TuiRenderModeArgument) -> bool {
+        let text = self.draft.textarea.text();
+        let first_line_end = text.find('\n').unwrap_or(text.len());
+        let first_line = &text[..first_line_end];
+        let Some((name, rest, rest_offset)) = parse_slash_name(first_line) else {
+            return false;
+        };
+        if name != SlashCommand::Tui.command() {
+            return false;
+        }
+        let argument_end = rest
+            .find(char::is_whitespace)
+            .map_or(first_line_end, |offset| rest_offset.saturating_add(offset));
+        self.draft
+            .textarea
+            .replace_range(rest_offset..argument_end, mode.as_str());
+        self.draft.is_bash_mode = false;
+        self.draft
+            .textarea
+            .set_cursor(rest_offset.saturating_add(mode.as_str().len()));
         true
     }
 
@@ -560,6 +605,26 @@ pub(super) fn args_elements(
 pub(super) fn command_popup_filter_text(first_line: &str, cursor: usize) -> Option<String> {
     let (name, _rest) = command_under_cursor(first_line, cursor)?;
     Some(format!("/{name}"))
+}
+
+pub(super) fn tui_render_mode_popup_filter_text(first_line: &str, cursor: usize) -> Option<String> {
+    if cursor > first_line.len() || !first_line.is_char_boundary(cursor) {
+        return None;
+    }
+    let prefix = &first_line[..cursor];
+    let (name, rest, rest_offset) = parse_slash_name(prefix)?;
+    if name != SlashCommand::Tui.command() || rest.chars().any(char::is_whitespace) {
+        return None;
+    }
+    let command_end = 1usize.saturating_add(name.len());
+    if cursor <= command_end
+        || !prefix[command_end..rest_offset]
+            .chars()
+            .any(char::is_whitespace)
+    {
+        return None;
+    }
+    Some(prefix.to_string())
 }
 
 /// If the cursor is currently within a slash command on the first line,
@@ -683,5 +748,34 @@ mod tests {
             InputResult::Command(SlashCommand::Review)
         );
         assert!(composer.draft.textarea.is_empty());
+    }
+
+    #[test]
+    fn tui_render_mode_argument_popup_supports_arrows_and_tab_completion() {
+        let mut composer = composer_with_text_at_cursor("/tui ", "/tui ".len());
+        let ActivePopup::Command(popup) = &composer.popups.active else {
+            panic!("expected TUI render-mode popup");
+        };
+        assert_eq!(
+            popup.selected_item(),
+            Some(CommandItem::TuiRenderMode(TuiRenderModeArgument::Inline))
+        );
+
+        assert_eq!(press(&mut composer, KeyCode::Down), InputResult::None);
+        assert_eq!(press(&mut composer, KeyCode::Tab), InputResult::None);
+        assert_eq!(composer.draft.textarea.text(), "/tui fullscreen");
+        assert_eq!(composer.draft.textarea.cursor(), "/tui fullscreen".len());
+    }
+
+    #[test]
+    fn tui_render_mode_argument_popup_enter_dispatches_selected_mode() {
+        let mut composer = composer_with_text_at_cursor("/tui ", "/tui ".len());
+        assert_eq!(press(&mut composer, KeyCode::Up), InputResult::None);
+
+        assert_eq!(
+            press(&mut composer, KeyCode::Enter),
+            InputResult::CommandWithArgs(SlashCommand::Tui, "fullscreen".to_string(), Vec::new(),)
+        );
+        assert_eq!(composer.draft.textarea.text(), "/tui fullscreen");
     }
 }

@@ -3,6 +3,7 @@ use std::sync::Arc;
 use pretty_assertions::assert_eq;
 
 use super::render_markdown_transcript;
+use super::sanitize_native_scrollback_text;
 use super::visible_export_items;
 use super::write_transcript;
 use crate::history_cell::AgentMarkdownCell;
@@ -195,4 +196,14 @@ fn transcript_file_resolves_relative_paths_and_refuses_to_overwrite() {
     let error = write_transcript(directory.path(), &requested, "# Export\n")
         .expect_err("missing home-relative parent directory");
     assert!(error.contains(&dirs::home_dir().expect("home").display().to_string()));
+}
+
+#[test]
+fn native_scrollback_text_drops_terminal_control_sequences() {
+    assert_eq!(
+        sanitize_native_scrollback_text(
+            "safe\n\x1b]8;;https://example.com\x07link\x1b]8;;\x07\tend"
+        ),
+        "safe\n]8;;https://example.comlink]8;;\tend",
+    );
 }

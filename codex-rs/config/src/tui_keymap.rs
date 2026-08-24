@@ -399,6 +399,24 @@ pub struct TuiPagerKeymap {
     pub close: Option<KeybindingsSpec>,
     /// Close the transcript overlay via its dedicated toggle key.
     pub close_transcript: Option<KeybindingsSpec>,
+    /// Jump to the previous user prompt in the transcript overlay.
+    pub previous_prompt: Option<KeybindingsSpec>,
+    /// Jump to the next user prompt in the transcript overlay.
+    pub next_prompt: Option<KeybindingsSpec>,
+    /// Temporarily show the complete transcript in terminal-native scrollback.
+    pub native_scrollback: Option<KeybindingsSpec>,
+    /// Open the complete transcript in the configured external editor.
+    pub open_in_editor: Option<KeybindingsSpec>,
+    /// Focus the previous foldable output block in fullscreen mode.
+    pub previous_output_block: Option<KeybindingsSpec>,
+    /// Focus the next foldable output block in fullscreen mode.
+    pub next_output_block: Option<KeybindingsSpec>,
+    /// Toggle the focused output block in fullscreen mode.
+    pub toggle_output_block: Option<KeybindingsSpec>,
+    /// Jump to the beginning of the fullscreen transcript.
+    pub fullscreen_jump_top: Option<KeybindingsSpec>,
+    /// Jump to the end of the fullscreen transcript and resume following output.
+    pub fullscreen_jump_bottom: Option<KeybindingsSpec>,
 }
 
 /// List selection context keybindings for popup-style selectable lists.

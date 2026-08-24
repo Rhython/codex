@@ -18,6 +18,10 @@ pub use codex_protocol::config_types::ApprovalsReviewer;
 pub use codex_protocol::config_types::ModeKind;
 pub use codex_protocol::config_types::Personality;
 pub use codex_protocol::config_types::ServiceTier;
+pub use codex_protocol::config_types::TuiFullscreenOutputBlocksMode;
+pub use codex_protocol::config_types::TuiFullscreenRepaintMode;
+pub use codex_protocol::config_types::TuiMouseMode;
+pub use codex_protocol::config_types::TuiRenderMode;
 pub use codex_protocol::config_types::WebSearchMode;
 use codex_utils_absolute_path::AbsolutePathBuf;
 use std::collections::BTreeMap;
@@ -26,6 +30,7 @@ use std::fmt;
 
 use schemars::JsonSchema;
 use serde::Deserialize;
+use serde::Deserializer;
 use serde::Serialize;
 
 pub use crate::tui_keymap::KeybindingSpec;
@@ -719,8 +724,45 @@ pub struct ModelAvailabilityNuxConfig {
 /// Fallback resize-reflow row cap when Codex cannot identify a terminal-specific scrollback size.
 pub const DEFAULT_TERMINAL_RESIZE_REFLOW_FALLBACK_MAX_ROWS: usize = 1_000;
 
+pub const DEFAULT_TUI_SCROLL_SPEED: f64 = 3.0;
+const MIN_TUI_SCROLL_SPEED: f64 = 0.25;
+const MAX_TUI_SCROLL_SPEED: f64 = 20.0;
+
+/// Base number of transcript rows moved by one fullscreen wheel event.
+#[derive(Serialize, Debug, Clone, Copy, PartialEq, JsonSchema)]
+#[serde(transparent)]
+pub struct TuiScrollSpeed(#[schemars(range(min = 0.25, max = 20.0))] f64);
+
+impl TuiScrollSpeed {
+    pub const fn get(self) -> f64 {
+        self.0
+    }
+}
+
+impl Default for TuiScrollSpeed {
+    fn default() -> Self {
+        Self(DEFAULT_TUI_SCROLL_SPEED)
+    }
+}
+
+impl<'de> Deserialize<'de> for TuiScrollSpeed {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: Deserializer<'de>,
+    {
+        let value = f64::deserialize(deserializer)?;
+        if value.is_finite() && (MIN_TUI_SCROLL_SPEED..=MAX_TUI_SCROLL_SPEED).contains(&value) {
+            Ok(Self(value))
+        } else {
+            Err(serde::de::Error::custom(format!(
+                "scroll speed must be between {MIN_TUI_SCROLL_SPEED} and {MAX_TUI_SCROLL_SPEED}"
+            )))
+        }
+    }
+}
+
 /// Collection of settings that are specific to the TUI.
-#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, Default, JsonSchema)]
+#[derive(Serialize, Deserialize, Debug, Clone, PartialEq, JsonSchema)]
 #[schemars(deny_unknown_fields)]
 pub struct Tui {
     #[serde(default, flatten)]
@@ -773,6 +815,47 @@ pub struct Tui {
     /// - `never`: Never use alternate screen (inline mode only, preserves scrollback).
     #[serde(default)]
     pub alternate_screen: AltScreenMode,
+
+    /// Controls how the primary conversation surface is rendered.
+    /// Defaults to `inline`, which preserves terminal scrollback.
+    #[serde(default)]
+    pub render_mode: TuiRenderMode,
+
+    /// Controls which mouse interactions fullscreen mode captures.
+    /// Defaults to `full`.
+    #[serde(default)]
+    pub mouse_mode: TuiMouseMode,
+
+    /// Controls whether fullscreen mode submits incremental or complete terminal frames.
+    /// Defaults to `auto`.
+    #[serde(default)]
+    pub fullscreen_repaint: TuiFullscreenRepaintMode,
+
+    /// Follow new fullscreen transcript output when the viewport is at the bottom.
+    /// Defaults to `true`.
+    #[serde(default = "default_true")]
+    pub auto_scroll: bool,
+
+    /// Copy a fullscreen transcript selection when the mouse button is released.
+    /// Defaults to `false`.
+    #[serde(default)]
+    pub copy_on_select: bool,
+
+    /// Base number of transcript rows moved by one fullscreen wheel event.
+    /// Defaults to `3.0`.
+    #[serde(default)]
+    #[schemars(range(min = 0.25, max = 20.0))]
+    pub scroll_speed: TuiScrollSpeed,
+
+    /// Accelerate repeated fullscreen wheel events.
+    /// Defaults to `true`.
+    #[serde(default = "default_true")]
+    pub scroll_acceleration: bool,
+
+    /// Controls the initial disclosure policy for fullscreen output blocks.
+    /// Defaults to `auto`.
+    #[serde(default)]
+    pub fullscreen_output_blocks: TuiFullscreenOutputBlocksMode,
 
     /// Ordered list of status line item identifiers.
     ///
@@ -840,6 +923,38 @@ pub struct Tui {
     #[serde(default)]
     #[schemars(range(min = 0))]
     pub terminal_resize_reflow_max_rows: Option<usize>,
+}
+
+impl Default for Tui {
+    fn default() -> Self {
+        Self {
+            notification_settings: TuiNotificationSettings::default(),
+            animations: true,
+            show_tooltips: true,
+            vim_mode_default: false,
+            raw_output_mode: false,
+            alternate_screen: AltScreenMode::default(),
+            render_mode: TuiRenderMode::default(),
+            mouse_mode: TuiMouseMode::default(),
+            fullscreen_repaint: TuiFullscreenRepaintMode::default(),
+            auto_scroll: true,
+            copy_on_select: false,
+            scroll_speed: TuiScrollSpeed::default(),
+            scroll_acceleration: true,
+            fullscreen_output_blocks: TuiFullscreenOutputBlocksMode::default(),
+            status_line: None,
+            status_line_use_colors: true,
+            terminal_title: None,
+            theme: None,
+            pet: None,
+            pet_anchor: TuiPetAnchor::default(),
+            session_picker_view: None,
+            resume_cwd: None,
+            keymap: TuiKeymap::default(),
+            model_availability_nux: ModelAvailabilityNuxConfig::default(),
+            terminal_resize_reflow_max_rows: None,
+        }
+    }
 }
 
 const fn default_true() -> bool {

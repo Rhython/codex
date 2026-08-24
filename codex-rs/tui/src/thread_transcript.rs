@@ -6,10 +6,17 @@ use crate::app_server_session::AppServerSession;
 use crate::app_server_session::HistoryHydrationScope;
 use crate::git_action_directives::parse_assistant_markdown;
 use crate::history_cell::AgentMarkdownCell;
+use crate::history_cell::FullscreenOutputBlockMeta;
 use crate::history_cell::HistoryCell;
+use crate::history_cell::OutputBlockKey;
+use crate::history_cell::OutputBlockKind;
+use crate::history_cell::OutputBlockLifecycle;
 use crate::history_cell::PlainHistoryCell;
 use crate::history_cell::PrefixedWrappedHistoryCell;
 use crate::history_cell::ReasoningSummaryCell;
+use crate::history_cell::StructuredOutputHistoryCell;
+use crate::history_cell::TranscriptEntryId;
+use crate::history_cell::TranscriptFragmentKind;
 use crate::history_cell::UserHistoryCell;
 use crate::history_cell::split_reasoning_summary_parts;
 use crate::inline_visualization::InlineVisualizationContext;
@@ -186,12 +193,183 @@ pub(crate) fn thread_items_to_transcript_cells(
             }
             other => {
                 if let Some(cell) = fallback_transcript_cell(&other) {
-                    cells.push(Arc::new(cell));
+                    cells.push(fallback_output_cell(thread_id, &other, cell));
                 }
             }
         }
     }
     cells
+}
+
+fn fallback_output_cell(
+    thread_id: Option<ThreadId>,
+    item: &ThreadItem,
+    cell: PlainHistoryCell,
+) -> Arc<dyn HistoryCell> {
+    let Some((kind, lifecycle, summary)) = fallback_output_descriptor(item) else {
+        return Arc::new(cell);
+    };
+    let display_lines = cell.display_lines(u16::MAX);
+    let mut structured = StructuredOutputHistoryCell::new(
+        display_lines.clone(),
+        display_lines,
+        summary,
+        FullscreenOutputBlockMeta::new(
+            OutputBlockKey::new(kind, item.id().to_string()),
+            lifecycle,
+            /*available_body_lines*/ 0,
+            /*permanently_omitted_lines*/ 0,
+            /*user_initiated*/ false,
+        ),
+    );
+    if let Some(thread_id) = thread_id {
+        structured = structured.with_transcript_entry_id(TranscriptEntryId::Persisted {
+            thread_id,
+            item_id: item.id().to_string(),
+            fragment: TranscriptFragmentKind::Primary,
+        });
+    }
+    Arc::new(structured)
+}
+
+fn fallback_output_descriptor(
+    item: &ThreadItem,
+) -> Option<(OutputBlockKind, OutputBlockLifecycle, String)> {
+    match item {
+        ThreadItem::CommandExecution {
+            command,
+            status,
+            exit_code,
+            ..
+        } => {
+            let lifecycle = match status {
+                codex_app_server_protocol::CommandExecutionStatus::InProgress => {
+                    OutputBlockLifecycle::Running
+                }
+                codex_app_server_protocol::CommandExecutionStatus::Completed => exit_code
+                    .filter(|exit_code| *exit_code != 0)
+                    .map_or(OutputBlockLifecycle::Succeeded, |exit_code| {
+                        OutputBlockLifecycle::Failed {
+                            exit_code: Some(exit_code),
+                        }
+                    }),
+                codex_app_server_protocol::CommandExecutionStatus::Failed => {
+                    OutputBlockLifecycle::Failed {
+                        exit_code: *exit_code,
+                    }
+                }
+                codex_app_server_protocol::CommandExecutionStatus::Declined => {
+                    OutputBlockLifecycle::Cancelled
+                }
+            };
+            let summary = match lifecycle {
+                OutputBlockLifecycle::Running => format!("Running command · {command}"),
+                OutputBlockLifecycle::Succeeded => format!("Ran command · {command}"),
+                OutputBlockLifecycle::Failed {
+                    exit_code: Some(exit_code),
+                } => format!("Exited {exit_code} · {command}"),
+                OutputBlockLifecycle::Failed { exit_code: None } => {
+                    format!("Command failed · {command}")
+                }
+                OutputBlockLifecycle::Cancelled => format!("Command declined · {command}"),
+                OutputBlockLifecycle::Stopped => format!("Command stopped · {command}"),
+            };
+            Some((OutputBlockKind::Exec, lifecycle, summary))
+        }
+        ThreadItem::FileChange {
+            changes, status, ..
+        } => {
+            let lifecycle = match status {
+                codex_app_server_protocol::PatchApplyStatus::InProgress => {
+                    OutputBlockLifecycle::Running
+                }
+                codex_app_server_protocol::PatchApplyStatus::Completed => {
+                    OutputBlockLifecycle::Succeeded
+                }
+                codex_app_server_protocol::PatchApplyStatus::Failed => {
+                    OutputBlockLifecycle::Failed { exit_code: None }
+                }
+                codex_app_server_protocol::PatchApplyStatus::Declined => {
+                    OutputBlockLifecycle::Cancelled
+                }
+            };
+            Some((
+                OutputBlockKind::Patch,
+                lifecycle,
+                format!("Updated {} files", changes.len()),
+            ))
+        }
+        ThreadItem::McpToolCall {
+            server,
+            tool,
+            status,
+            ..
+        } => {
+            let lifecycle = match status {
+                codex_app_server_protocol::McpToolCallStatus::InProgress => {
+                    OutputBlockLifecycle::Running
+                }
+                codex_app_server_protocol::McpToolCallStatus::Completed => {
+                    OutputBlockLifecycle::Succeeded
+                }
+                codex_app_server_protocol::McpToolCallStatus::Failed => {
+                    OutputBlockLifecycle::Failed { exit_code: None }
+                }
+            };
+            Some((
+                OutputBlockKind::Mcp,
+                lifecycle,
+                format!("Called {server}/{tool}"),
+            ))
+        }
+        ThreadItem::DynamicToolCall {
+            namespace,
+            tool,
+            status,
+            ..
+        } => {
+            let lifecycle = match status {
+                codex_app_server_protocol::DynamicToolCallStatus::InProgress => {
+                    OutputBlockLifecycle::Running
+                }
+                codex_app_server_protocol::DynamicToolCallStatus::Completed => {
+                    OutputBlockLifecycle::Succeeded
+                }
+                codex_app_server_protocol::DynamicToolCallStatus::Failed => {
+                    OutputBlockLifecycle::Failed { exit_code: None }
+                }
+            };
+            let name = namespace
+                .as_ref()
+                .map_or_else(|| tool.clone(), |namespace| format!("{namespace}/{tool}"));
+            Some((OutputBlockKind::Tool, lifecycle, format!("Called {name}")))
+        }
+        ThreadItem::CollabAgentToolCall { tool, status, .. } => {
+            let lifecycle = match status {
+                codex_app_server_protocol::CollabAgentToolCallStatus::InProgress => {
+                    OutputBlockLifecycle::Running
+                }
+                codex_app_server_protocol::CollabAgentToolCallStatus::Completed => {
+                    OutputBlockLifecycle::Succeeded
+                }
+                codex_app_server_protocol::CollabAgentToolCallStatus::Failed
+                | codex_app_server_protocol::CollabAgentToolCallStatus::Interrupted => {
+                    OutputBlockLifecycle::Failed { exit_code: None }
+                }
+            };
+            Some((
+                OutputBlockKind::Collaboration,
+                lifecycle,
+                format!("Agent tool {tool:?}"),
+            ))
+        }
+        ThreadItem::WebSearch(item) => Some((
+            OutputBlockKind::Search,
+            OutputBlockLifecycle::Succeeded,
+            format!("Searched for {}", item.query),
+        )),
+        _ => None,
+    }
 }
 
 fn fallback_transcript_cell(item: &ThreadItem) -> Option<PlainHistoryCell> {

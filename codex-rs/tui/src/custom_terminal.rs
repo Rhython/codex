@@ -48,9 +48,7 @@ use ratatui::style::Color;
 use ratatui::style::Modifier;
 use ratatui::widgets::WidgetRef;
 
-mod cursor;
-
-fn osc8_hyperlink_parts(symbol: &str) -> Option<(&str, &str)> {
+pub(crate) fn osc8_hyperlink_parts(symbol: &str) -> Option<(&str, &str)> {
     let content = symbol.strip_prefix("\x1b]8;;")?;
     let destination_end = content.find('\x07')?;
     let destination = &content[..destination_end];
@@ -124,6 +122,14 @@ impl Frame<'_> {
     }
 }
 
+/// Selects whether terminal commits compare against the presented frame or rewrite the viewport.
+#[derive(Debug, Default, Clone, Copy, Eq, PartialEq, Hash)]
+pub(crate) enum RepaintMode {
+    #[default]
+    Incremental,
+    Full,
+}
+
 #[derive(Debug, Default, Clone, Eq, PartialEq, Hash)]
 pub struct Terminal<B>
 where
@@ -147,6 +153,12 @@ where
     pub last_known_cursor_pos: Position,
     /// Count of visible history rows rendered above the viewport in inline mode.
     visible_history_rows: u16,
+    /// Whether the previous buffer is known to match the terminal's presented contents.
+    presented_frame_valid: bool,
+    /// Whether at least one frame has been successfully committed by this terminal instance.
+    has_presented_frame: bool,
+    /// Whether successful draws should submit only changed cells or the complete viewport.
+    repaint_mode: RepaintMode,
     #[cfg(test)]
     screen_size_override: Option<Size>,
 }
@@ -226,6 +238,11 @@ where
             last_known_screen_size: screen_size,
             last_known_cursor_pos: cursor_pos,
             visible_history_rows: 0,
+            // The backend starts from the same blank state as both buffers. Fullscreen entry and
+            // every out-of-band terminal operation explicitly invalidate this baseline.
+            presented_frame_valid: true,
+            has_presented_frame: false,
+            repaint_mode: RepaintMode::Incremental,
             #[cfg(test)]
             screen_size_override: None,
         }
@@ -286,12 +303,24 @@ where
     /// Obtains a difference between the previous and the current buffer and passes it to the
     /// current backend for drawing.
     pub fn flush(&mut self) -> io::Result<()> {
-        let updates = diff_buffers(self.previous_buffer(), self.current_buffer());
+        let updates = if self.repaint_mode == RepaintMode::Full || !self.presented_frame_valid {
+            full_repaint_commands(self.current_buffer())
+        } else {
+            diff_buffers(self.previous_buffer(), self.current_buffer())
+        };
         let last_put_command = updates.iter().rfind(|command| command.is_put());
-        if let Some(&DrawCommand::Put { x, y, .. }) = last_put_command {
-            self.last_known_cursor_pos = Position { x, y };
+        let last_put_position = last_put_command.and_then(|command| match command {
+            DrawCommand::Put { x, y, .. } => Some(Position { x: *x, y: *y }),
+            DrawCommand::ClearToEnd { .. } => None,
+        });
+        if let Err(err) = draw(&mut self.backend, updates.into_iter()) {
+            self.invalidate_viewport();
+            return Err(err);
         }
-        draw(&mut self.backend, updates.into_iter())
+        if let Some(position) = last_put_position {
+            self.last_known_cursor_pos = position;
+        }
+        Ok(())
     }
 
     /// Updates the Terminal so that internal buffers match the requested area.
@@ -299,12 +328,18 @@ where
     /// Requested area will be saved to remain consistent when rendering. This leads to a full clear
     /// of the screen.
     pub fn resize(&mut self, screen_size: Size) -> io::Result<()> {
+        if self.has_presented_frame && self.last_known_screen_size != screen_size {
+            self.invalidate_viewport();
+        }
         self.last_known_screen_size = screen_size;
         Ok(())
     }
 
     /// Sets the viewport area.
     pub fn set_viewport_area(&mut self, area: Rect) {
+        if self.has_presented_frame && self.viewport_area != area {
+            self.invalidate_viewport();
+        }
         self.current_buffer_mut().resize(area);
         self.previous_buffer_mut().resize(area);
         self.viewport_area = area;
@@ -416,7 +451,10 @@ where
         }
         let mut frame = self.get_frame();
 
-        render_callback(&mut frame).map_err(Into::into)?;
+        if let Err(err) = render_callback(&mut frame).map_err(Into::into) {
+            self.current_buffer_mut().reset();
+            return Err(err);
+        }
 
         // We can't change the cursor position right away because we have to flush the frame to
         // stdout first. But we also can't keep the frame around, since it holds a &mut to
@@ -424,22 +462,32 @@ where
         let cursor_position = frame.cursor_position;
         let cursor_style = frame.cursor_style;
 
-        // Draw to stdout
-        self.flush()?;
-
-        match cursor_position {
-            None => self.hide_cursor()?,
-            Some(position) => {
-                self.set_cursor_style_with_repair(cursor_style)?;
-                self.set_cursor_position(position)?;
-                self.show_cursor()?;
+        let presented_cursor_position = self.last_known_cursor_pos;
+        let presented_hidden_cursor = self.hidden_cursor;
+        let commit_result = (|| {
+            // Queue the complete frame transaction, including cursor state, before flushing once.
+            self.flush()?;
+            match cursor_position {
+                None => self.hide_cursor()?,
+                Some(position) => {
+                    self.set_cursor_style(cursor_style)?;
+                    self.set_cursor_position(position)?;
+                    self.show_cursor()?;
+                }
             }
+            Backend::flush(&mut self.backend)
+        })();
+
+        if let Err(err) = commit_result {
+            // Writes may have reached the host before the failure was reported. Keep the previous
+            // application baseline and require the next successful draw to rewrite the viewport.
+            self.last_known_cursor_pos = presented_cursor_position;
+            self.hidden_cursor = presented_hidden_cursor;
+            self.invalidate_viewport();
+            return Err(err);
         }
 
         self.swap_buffers();
-
-        Backend::flush(&mut self.backend)?;
-
         Ok(())
     }
 
@@ -493,27 +541,26 @@ where
 
     /// Clear from `position` through the end of the visible screen and force a full redraw.
     pub(crate) fn clear_after_position(&mut self, position: Position) -> io::Result<()> {
+        self.invalidate_viewport();
         self.backend.set_cursor_position(position)?;
         self.backend.clear_region(ClearType::AfterCursor)?;
-        // Reset the back buffer to make sure the next update will redraw everything.
-        self.previous_buffer_mut().reset();
         Ok(())
     }
 
     /// Force the next draw pass to repaint the entire viewport after raw terminal
-    /// operations move screen content outside ratatui's knowledge. Resetting the
-    /// diff buffer alone would leave default-style spaces equal to their previous
-    /// cells, allowing stale terminal content to show through those spaces.
+    /// operations move screen content outside ratatui's knowledge.
     pub fn invalidate_viewport(&mut self) {
-        let previous_buffer = self.previous_buffer_mut();
-        previous_buffer.reset();
-        for cell in &mut previous_buffer.content {
-            cell.set_diff_option(CellDiffOption::AlwaysUpdate);
-        }
+        self.presented_frame_valid = false;
+    }
+
+    /// Select the commit strategy used by subsequent draws.
+    pub(crate) fn set_repaint_mode(&mut self, repaint_mode: RepaintMode) {
+        self.repaint_mode = repaint_mode;
     }
 
     /// Clear the entire visible screen (not just the viewport) and force a full redraw.
     pub fn clear_visible_screen(&mut self) -> io::Result<()> {
+        self.invalidate_viewport();
         let home = Position { x: 0, y: 0 };
         // Some terminals (notably Terminal.app) behave more reliably if we pair ED2
         // with an explicit cursor-home before/after, matching the common `clear`
@@ -523,7 +570,6 @@ where
         self.set_cursor_position(home)?;
         std::io::Write::flush(&mut self.backend)?;
         self.visible_history_rows = 0;
-        self.previous_buffer_mut().reset();
         Ok(())
     }
 
@@ -535,6 +581,7 @@ where
         if self.viewport_area.is_empty() {
             return Ok(());
         }
+        self.invalidate_viewport();
 
         // Reset scroll region + style state, home cursor, clear screen, purge scrollback.
         // The order matches the common shell `clear && printf '\\e[3J'` behavior.
@@ -542,7 +589,6 @@ where
         std::io::Write::flush(&mut self.backend)?;
         self.last_known_cursor_pos = Position { x: 0, y: 0 };
         self.visible_history_rows = 0;
-        self.previous_buffer_mut().reset();
         Ok(())
     }
 
@@ -557,6 +603,8 @@ where
     pub fn swap_buffers(&mut self) {
         self.previous_buffer_mut().reset();
         self.current = 1 - self.current;
+        self.presented_frame_valid = true;
+        self.has_presented_frame = true;
     }
 
     /// Queries the real size of the backend.
@@ -686,6 +734,14 @@ fn diff_buffers(a: &Buffer, b: &Buffer) -> Vec<DrawCommand> {
         }
     }
     updates
+}
+
+fn full_repaint_commands(next: &Buffer) -> Vec<DrawCommand> {
+    let mut forced_previous = next.clone();
+    for cell in &mut forced_previous.content {
+        cell.set_diff_option(CellDiffOption::AlwaysUpdate);
+    }
+    diff_buffers(&forced_previous, next)
 }
 
 fn draw<I>(writer: &mut impl Write, commands: I) -> io::Result<()>
@@ -864,6 +920,8 @@ mod tests {
         size: Size,
         cursor: Position,
         size_call_count: std::cell::Cell<usize>,
+        fail_next_write: bool,
+        fail_next_backend_flush: bool,
     }
 
     impl CaptureBackend {
@@ -873,16 +931,26 @@ mod tests {
                 size: Size { width, height },
                 cursor: Position { x: 0, y: 0 },
                 size_call_count: std::cell::Cell::new(/*value*/ 0),
+                fail_next_write: false,
+                fail_next_backend_flush: false,
             }
         }
 
         fn output(&self) -> String {
             String::from_utf8_lossy(&self.output).into_owned()
         }
+
+        fn clear_output(&mut self) {
+            self.output.clear();
+        }
     }
 
     impl Write for CaptureBackend {
         fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            if self.fail_next_write {
+                self.fail_next_write = false;
+                return Err(io::Error::other("injected write failure"));
+            }
             self.output.extend_from_slice(buf);
             Ok(buf.len())
         }
@@ -963,7 +1031,12 @@ mod tests {
         }
 
         fn flush(&mut self) -> io::Result<()> {
-            Ok(())
+            if self.fail_next_backend_flush {
+                self.fail_next_backend_flush = false;
+                Err(io::Error::other("injected backend flush failure"))
+            } else {
+                Ok(())
+            }
         }
     }
 
@@ -1003,7 +1076,13 @@ mod tests {
             })
             .expect("redraw invalidated viewport");
 
-        assert_snapshot!(terminal.backend().vt100().screen().contents(), @r"
+        let contents = terminal.backend().vt100().screen().contents();
+        let contents = contents
+            .lines()
+            .map(str::trim_end)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert_snapshot!(contents, @r"
         probe-08 clean words
         probe-09 clean words
         ");
@@ -1080,6 +1159,82 @@ mod tests {
 
         › Ask Codex to do anything
         ");
+    }
+
+    #[test]
+    fn full_repaint_mode_rewrites_an_unchanged_viewport() {
+        let area = Rect::new(
+            /*x*/ 0, /*y*/ 0, /*width*/ 4, /*height*/ 1,
+        );
+        let mut terminal =
+            Terminal::with_options(CaptureBackend::new(area.width, area.height)).expect("terminal");
+        terminal.set_viewport_area(area);
+
+        terminal
+            .draw(|frame| Paragraph::new("same").render(area, frame.buffer_mut()))
+            .expect("initial draw");
+        terminal.backend_mut().clear_output();
+
+        terminal
+            .draw(|frame| Paragraph::new("same").render(area, frame.buffer_mut()))
+            .expect("incremental draw");
+        assert!(!terminal.backend().output().contains("same"));
+
+        terminal.set_repaint_mode(RepaintMode::Full);
+        terminal.backend_mut().clear_output();
+        terminal
+            .draw(|frame| Paragraph::new("same").render(area, frame.buffer_mut()))
+            .expect("full repaint");
+
+        assert!(terminal.backend().output().contains("same"));
+    }
+
+    #[test]
+    fn backend_flush_failure_keeps_presented_buffer_and_forces_recovery_repaint() {
+        let area = Rect::new(
+            /*x*/ 0, /*y*/ 0, /*width*/ 4, /*height*/ 1,
+        );
+        let mut terminal =
+            Terminal::with_options(CaptureBackend::new(area.width, area.height)).expect("terminal");
+        terminal.set_viewport_area(area);
+        terminal.backend_mut().fail_next_backend_flush = true;
+
+        let err = terminal
+            .draw(|frame| Paragraph::new("next").render(area, frame.buffer_mut()))
+            .expect_err("fail backend flush");
+
+        assert_eq!(err.to_string(), "injected backend flush failure");
+        assert!(!terminal.presented_frame_valid);
+        assert_eq!(terminal.previous_buffer()[(0, 0)].symbol(), " ");
+        assert_eq!(terminal.current_buffer()[(0, 0)].symbol(), "n");
+
+        terminal.backend_mut().clear_output();
+        terminal
+            .draw(|frame| Paragraph::new("next").render(area, frame.buffer_mut()))
+            .expect("recovery repaint");
+
+        assert!(terminal.presented_frame_valid);
+        assert_eq!(terminal.previous_buffer()[(0, 0)].symbol(), "n");
+        assert!(terminal.backend().output().contains("next"));
+    }
+
+    #[test]
+    fn backend_write_failure_invalidates_presented_baseline() {
+        let area = Rect::new(
+            /*x*/ 0, /*y*/ 0, /*width*/ 4, /*height*/ 1,
+        );
+        let mut terminal =
+            Terminal::with_options(CaptureBackend::new(area.width, area.height)).expect("terminal");
+        terminal.set_viewport_area(area);
+        terminal.backend_mut().fail_next_write = true;
+
+        let err = terminal
+            .draw(|frame| Paragraph::new("next").render(area, frame.buffer_mut()))
+            .expect_err("fail backend write");
+
+        assert_eq!(err.to_string(), "injected write failure");
+        assert!(!terminal.presented_frame_valid);
+        assert_eq!(terminal.previous_buffer()[(0, 0)].symbol(), " ");
     }
 
     #[test]
@@ -1336,8 +1491,8 @@ mod tests {
         queue!(expected_show, crossterm::cursor::Show).expect("queue show");
         let expected_show = String::from_utf8(expected_show).expect("show utf8");
         let actual = terminal.backend().output();
-        let move_index = actual.find(&expected_move).expect("cursor move");
-        let show_index = actual.find(&expected_show).expect("cursor show");
+        let move_index = actual.rfind(&expected_move).expect("cursor move");
+        let show_index = actual.rfind(&expected_show).expect("cursor show");
 
         assert!(
             move_index < show_index,

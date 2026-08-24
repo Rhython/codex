@@ -8,10 +8,12 @@ use ratatui::widgets::WidgetRef;
 use crate::render::Insets;
 use crate::render::RectExt;
 
+use super::FullscreenPopupItemId;
+use super::FullscreenPopupRowHit;
 use super::popup_consts::MAX_POPUP_ROWS;
 use super::scroll_state::ScrollState;
 use super::selection_popup_common::GenericDisplayRow;
-use super::selection_popup_common::render_rows;
+use super::selection_popup_common::render_rows_with_hits;
 
 /// Visual state for the file-search popup.
 pub(crate) struct FileSearchPopup {
@@ -107,40 +109,33 @@ impl FileSearchPopup {
 
         self.matches.len().clamp(1, MAX_POPUP_ROWS) as u16
     }
-}
 
-impl WidgetRef for &FileSearchPopup {
-    fn render_ref(&self, area: Rect, buf: &mut Buffer) {
-        // Convert matches to GenericDisplayRow, translating indices to usize at the UI boundary.
-        let rows_all: Vec<GenericDisplayRow> = if self.matches.is_empty() {
-            Vec::new()
-        } else {
-            self.matches
-                .iter()
-                .map(|m| GenericDisplayRow {
-                    name: m.path.to_string_lossy().to_string(),
-                    name_prefix_spans: Vec::new(),
-                    match_indices: m
-                        .indices
-                        .as_ref()
-                        .map(|v| v.iter().map(|&i| i as usize).collect()),
-                    display_shortcut: None,
-                    description: None,
-                    category_tag: None,
-                    wrap_indent: None,
-                    is_disabled: false,
-                    disabled_reason: None,
-                })
-                .collect()
+    pub(crate) fn select_fullscreen_item(&mut self, item_id: &str) -> bool {
+        let Some(index) = self
+            .matches
+            .iter()
+            .position(|file_match| file_match_fullscreen_id(file_match).as_str() == item_id)
+        else {
+            return false;
         };
+        self.state.selected_idx = Some(index);
+        self.state
+            .ensure_visible(self.matches.len(), MAX_POPUP_ROWS.min(self.matches.len()));
+        true
+    }
 
+    pub(crate) fn render_with_fullscreen_hits(
+        &self,
+        area: Rect,
+        buf: &mut Buffer,
+    ) -> Vec<FullscreenPopupRowHit> {
+        let rows_all = self.rows();
         let empty_message = if self.waiting {
             "loading..."
         } else {
             "no matches"
         };
-
-        render_rows(
+        render_rows_with_hits(
             area.inset(Insets::tlbr(
                 /*top*/ 0, /*left*/ 2, /*bottom*/ 0, /*right*/ 0,
             )),
@@ -149,8 +144,46 @@ impl WidgetRef for &FileSearchPopup {
             &self.state,
             MAX_POPUP_ROWS,
             empty_message,
-        );
+        )
+        .into_iter()
+        .filter_map(|hit| {
+            self.matches
+                .get(hit.item_index)
+                .map(file_match_fullscreen_id)
+                .map(|item_id| FullscreenPopupRowHit::new(hit.rect, item_id))
+        })
+        .collect()
     }
+
+    fn rows(&self) -> Vec<GenericDisplayRow> {
+        self.matches
+            .iter()
+            .map(|file_match| GenericDisplayRow {
+                name: file_match.path.to_string_lossy().to_string(),
+                name_prefix_spans: Vec::new(),
+                match_indices: file_match
+                    .indices
+                    .as_ref()
+                    .map(|indices| indices.iter().map(|&index| index as usize).collect()),
+                display_shortcut: None,
+                description: None,
+                category_tag: None,
+                wrap_indent: None,
+                is_disabled: false,
+                disabled_reason: None,
+            })
+            .collect()
+    }
+}
+
+impl WidgetRef for &FileSearchPopup {
+    fn render_ref(&self, area: Rect, buf: &mut Buffer) {
+        self.render_with_fullscreen_hits(area, buf);
+    }
+}
+
+fn file_match_fullscreen_id(file_match: &FileMatch) -> FullscreenPopupItemId {
+    FullscreenPopupItemId::from_parts("file", &[file_match.path.to_string_lossy().as_ref()])
 }
 
 #[cfg(test)]
@@ -180,5 +213,26 @@ mod tests {
             (0..MAX_POPUP_ROWS).map(file_match).collect::<Vec<_>>()
         );
         assert_eq!(popup.calculate_required_height(), MAX_POPUP_ROWS as u16);
+    }
+
+    #[test]
+    fn fullscreen_file_hits_revalidate_path_identity() {
+        let mut popup = FileSearchPopup::new();
+        popup.set_query("file");
+        popup.set_matches("file", (0..3).map(file_match).collect());
+        let area = Rect::new(
+            /*x*/ 2, /*y*/ 4, /*width*/ 40, /*height*/ 3,
+        );
+        let mut buf = Buffer::empty(Rect::new(0, 0, 50, 12));
+
+        let hits = popup.render_with_fullscreen_hits(area, &mut buf);
+        assert_eq!(hits.len(), 3);
+        assert!(popup.select_fullscreen_item(hits[2].item_id.as_str()));
+        let expected = file_match(2).path;
+        assert_eq!(popup.selected_match(), Some(&expected));
+
+        popup.set_query("other");
+        popup.set_matches("other", vec![file_match(0)]);
+        assert!(!popup.select_fullscreen_item(hits[2].item_id.as_str()));
     }
 }
