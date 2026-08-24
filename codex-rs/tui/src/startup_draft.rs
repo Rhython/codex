@@ -317,6 +317,7 @@ impl StartupDraftPump {
                     return Ok(());
                 }
                 TuiEvent::Key(_) => false,
+                TuiEvent::Mouse(_) => false,
             };
             if continues_paste && started_at.elapsed() <= STARTUP_PASTE_NEWLINE_TIMEOUT {
                 self.bottom_pane.handle_paste(newlines);
@@ -363,6 +364,7 @@ impl StartupDraftPump {
                     self.bottom_pane.handle_paste(text);
                 }
             }
+            TuiEvent::Mouse(_) => {}
             TuiEvent::Draw | TuiEvent::Resize(_) | TuiEvent::Resume | TuiEvent::FocusGained => {}
             TuiEvent::FocusLost => return Ok(()),
         }

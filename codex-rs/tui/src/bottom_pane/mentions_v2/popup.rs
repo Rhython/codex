@@ -9,6 +9,8 @@ use super::candidate::Selection;
 use super::filter::filtered_candidates;
 use super::render::render_popup;
 use super::search_mode::SearchMode;
+use crate::bottom_pane::FullscreenPopupItemId;
+use crate::bottom_pane::FullscreenPopupRowHit;
 use crate::bottom_pane::popup_consts::MAX_POPUP_ROWS;
 use crate::bottom_pane::scroll_state::ScrollState;
 
@@ -96,6 +98,43 @@ impl Popup {
         (visible as u16).saturating_add(2)
     }
 
+    pub(crate) fn select_fullscreen_item(&mut self, item_id: &str) -> bool {
+        let Some(index) = self
+            .rows
+            .iter()
+            .position(|row| selection_fullscreen_id(&row.selection).as_str() == item_id)
+        else {
+            return false;
+        };
+        self.state.selected_idx = Some(index);
+        self.state
+            .ensure_visible(self.rows.len(), MAX_POPUP_ROWS.min(self.rows.len()));
+        true
+    }
+
+    pub(crate) fn render_with_fullscreen_hits(
+        &self,
+        area: Rect,
+        buf: &mut Buffer,
+    ) -> Vec<FullscreenPopupRowHit> {
+        render_popup(
+            area,
+            buf,
+            &self.rows,
+            &self.state,
+            self.file_search.empty_message(),
+            self.search_mode,
+        )
+        .into_iter()
+        .filter_map(|hit| {
+            self.rows
+                .get(hit.item_index)
+                .map(|row| selection_fullscreen_id(&row.selection))
+                .map(|item_id| FullscreenPopupRowHit::new(hit.rect, item_id))
+        })
+        .collect()
+    }
+
     /// Rebuilds cached rows and keeps selection valid after search inputs change.
     fn refresh_rows(&mut self) {
         self.rows = filtered_candidates(
@@ -113,14 +152,19 @@ impl Popup {
 
 impl WidgetRef for Popup {
     fn render_ref(&self, area: Rect, buf: &mut Buffer) {
-        render_popup(
-            area,
-            buf,
-            &self.rows,
-            &self.state,
-            self.file_search.empty_message(),
-            self.search_mode,
-        );
+        self.render_with_fullscreen_hits(area, buf);
+    }
+}
+
+fn selection_fullscreen_id(selection: &Selection) -> FullscreenPopupItemId {
+    match selection {
+        Selection::File(path) => {
+            FullscreenPopupItemId::from_parts("mention-v2-file", &[path.to_string_lossy().as_ref()])
+        }
+        Selection::Tool { insert_text, path } => FullscreenPopupItemId::from_parts(
+            "mention-v2-tool",
+            &[insert_text, path.as_deref().unwrap_or_default()],
+        ),
     }
 }
 
@@ -167,3 +211,7 @@ impl FileSearch {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "popup_fullscreen_tests.rs"]
+mod fullscreen_tests;

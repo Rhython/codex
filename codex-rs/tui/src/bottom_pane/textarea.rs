@@ -527,6 +527,47 @@ impl TextArea {
         Some((area.x + col as u16, area.y + screen_row))
     }
 
+    /// Maps a visible terminal position back to a grapheme-safe byte cursor.
+    pub(crate) fn cursor_for_screen_position(
+        &self,
+        area: Rect,
+        state: TextAreaState,
+        position: ratatui::layout::Position,
+    ) -> Option<usize> {
+        if area.is_empty()
+            || position.x < area.x
+            || position.x >= area.right()
+            || position.y < area.y
+            || position.y >= area.bottom()
+        {
+            return None;
+        }
+        let lines = self.wrapped_lines(area.width);
+        let effective_scroll = self.effective_scroll(area, &lines, state.scroll);
+        let row = usize::from(effective_scroll)
+            .saturating_add(usize::from(position.y.saturating_sub(area.y)));
+        let range = lines.get(row)?.clone();
+        let start = range.start.min(self.text.len());
+        // Wrapped ranges include one sentinel byte so the insertion point at the visual row
+        // boundary remains addressable. The renderer excludes that byte (`r.end - 1`) before
+        // slicing; doing the same here is also required for UTF-8 safety because the sentinel may
+        // be the first byte of a multibyte grapheme owned by the following visual row.
+        let content_end = range.end.saturating_sub(1).min(self.text.len());
+        let content = self.text.get(start..content_end)?;
+        let visible = wrapping::visible_prefix(content, area.width);
+        let visible_end = start.saturating_add(visible.len());
+        let target_col = usize::from(position.x.saturating_sub(area.x));
+        let mut width = 0usize;
+        for (offset, grapheme) in visible.grapheme_indices(true) {
+            let grapheme_width = display_width(grapheme);
+            if width.saturating_add(grapheme_width) > target_col {
+                return Some(self.clamp_pos_to_nearest_boundary(start.saturating_add(offset)));
+            }
+            width = width.saturating_add(grapheme_width);
+        }
+        Some(self.clamp_pos_to_nearest_boundary(visible_end))
+    }
+
     pub fn is_empty(&self) -> bool {
         self.text.is_empty()
     }
@@ -4194,6 +4235,39 @@ mod tests {
 
             t.set_cursor(grapheme.len());
             assert_eq!(t.cursor_pos(area), Some((0, 1)));
+        }
+    }
+
+    #[test]
+    fn fullscreen_mouse_cursor_round_trips_across_utf8_soft_wraps() {
+        let width = 2;
+        for text in ["abcdef", "ab界cd", "ab👍cd"] {
+            let mut textarea = ta_with(text);
+            let area = Rect::new(
+                /*x*/ 3,
+                /*y*/ 5,
+                width,
+                textarea.desired_height(width).max(1),
+            );
+            let boundaries = std::iter::once(0)
+                .chain(text.char_indices().map(|(index, _)| index).skip(1))
+                .chain(std::iter::once(text.len()));
+
+            for cursor in boundaries {
+                textarea.set_cursor(cursor);
+                let (x, y) = textarea
+                    .cursor_pos_with_state(area, TextAreaState::default())
+                    .expect("cursor is visible in the full textarea area");
+                let mapped = textarea
+                    .cursor_for_screen_position(
+                        area,
+                        TextAreaState::default(),
+                        ratatui::layout::Position::new(x, y),
+                    )
+                    .expect("rendered cursor position maps back to text");
+
+                assert_eq!(mapped, cursor, "round trip failed for {text:?} at {cursor}");
+            }
         }
     }
 

@@ -1269,6 +1269,14 @@ fn config_toml_deserializes_model_availability_nux() {
             question_esc_back: true,
             raw_output_mode: false,
             alternate_screen: AltScreenMode::default(),
+            render_mode: TuiRenderMode::default(),
+            mouse_mode: TuiMouseMode::default(),
+            fullscreen_repaint: TuiFullscreenRepaintMode::default(),
+            auto_scroll: true,
+            copy_on_select: false,
+            scroll_speed: TuiScrollSpeed::default(),
+            scroll_acceleration: true,
+            fullscreen_output_blocks: TuiFullscreenOutputBlocksMode::default(),
             status_line: None,
             status_line_use_colors: true,
             terminal_title: None,
@@ -1401,6 +1409,97 @@ async fn tui_auto_recap_defaults_and_cli_overrides() -> anyhow::Result<()> {
         );
     }
     Ok(())
+}
+
+#[test]
+fn test_tui_render_mode_defaults_to_inline() {
+    let parsed: ConfigToml = toml::from_str("[tui]").expect("deserialize empty [tui] table");
+
+    assert_eq!(
+        parsed
+            .tui
+            .expect("config should include tui section")
+            .render_mode,
+        TuiRenderMode::Inline
+    );
+}
+
+#[tokio::test]
+async fn runtime_config_uses_fullscreen_tui_render_mode() {
+    let cfg_toml: ConfigToml = toml::from_str(
+        r#"
+        [tui]
+        render_mode = "fullscreen"
+        "#,
+    )
+    .expect("deserialize fullscreen TUI render mode");
+    let cfg = Config::load_from_base_config_with_overrides(
+        cfg_toml,
+        ConfigOverrides::default(),
+        tempdir().expect("tempdir").abs(),
+    )
+    .await
+    .expect("load config");
+
+    assert_eq!(cfg.tui_render_mode, TuiRenderMode::Fullscreen);
+}
+
+#[tokio::test]
+async fn runtime_config_uses_fullscreen_interaction_and_repaint_settings() {
+    let cfg_toml: ConfigToml = toml::from_str(
+        r#"
+        [tui]
+        mouse_mode = "scroll"
+        fullscreen_repaint = "full"
+        auto_scroll = false
+        copy_on_select = true
+        scroll_speed = 4.5
+        scroll_acceleration = false
+        fullscreen_output_blocks = "expanded"
+        "#,
+    )
+    .expect("deserialize fullscreen TUI settings");
+    let cfg = Config::load_from_base_config_with_overrides(
+        cfg_toml,
+        ConfigOverrides::default(),
+        tempdir().expect("tempdir").abs(),
+    )
+    .await
+    .expect("load config");
+
+    assert_eq!(
+        (
+            cfg.tui_mouse_mode,
+            cfg.tui_fullscreen_repaint,
+            cfg.tui_auto_scroll,
+            cfg.tui_copy_on_select,
+            cfg.tui_scroll_speed,
+            cfg.tui_scroll_acceleration,
+            cfg.tui_fullscreen_output_blocks,
+        ),
+        (
+            TuiMouseMode::Scroll,
+            TuiFullscreenRepaintMode::Full,
+            false,
+            true,
+            4.5,
+            false,
+            TuiFullscreenOutputBlocksMode::Expanded,
+        )
+    );
+}
+
+#[test]
+fn tui_scroll_speed_must_be_in_supported_range() {
+    for speed in [0.0, 20.25] {
+        let config = format!("[tui]\nscroll_speed = {speed}");
+        let err = toml::from_str::<ConfigToml>(&config).expect_err("reject invalid scroll speed");
+        assert!(
+            err.to_string()
+                .contains("scroll speed must be between 0.25 and 20"),
+            "unexpected error: {err}"
+        );
+    }
 }
 
 #[test]
@@ -4285,6 +4384,14 @@ fn tui_config_missing_notifications_field_defaults_to_enabled() {
             question_esc_back: true,
             raw_output_mode: false,
             alternate_screen: AltScreenMode::Auto,
+            render_mode: TuiRenderMode::Inline,
+            mouse_mode: TuiMouseMode::Full,
+            fullscreen_repaint: TuiFullscreenRepaintMode::Auto,
+            auto_scroll: true,
+            copy_on_select: false,
+            scroll_speed: TuiScrollSpeed::default(),
+            scroll_acceleration: true,
+            fullscreen_output_blocks: TuiFullscreenOutputBlocksMode::Auto,
             status_line: None,
             status_line_use_colors: true,
             terminal_title: None,

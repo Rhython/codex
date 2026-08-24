@@ -16,6 +16,7 @@
 //! mutates in place or when its transcript output is time-dependent.
 
 mod scrolling;
+mod search;
 
 #[cfg(test)]
 #[path = "pager_overlay/highlight_tests.rs"]
@@ -25,8 +26,10 @@ use std::io::Result;
 use std::sync::Arc;
 
 use crate::chatwidget::ActiveCellTranscriptKey;
+use crate::clipboard_paste::normalize_pasted_search_query;
 use crate::history_cell::HistoryCell;
 use crate::history_cell::SessionInfoCell;
+use crate::history_cell::UserHistoryCell;
 use crate::key_hint;
 use crate::key_hint::KeyBinding;
 use crate::key_hint::KeyBindingListExt;
@@ -38,8 +41,11 @@ use crate::render::renderable::Renderable;
 use crate::terminal_hyperlinks::HyperlinkLine;
 use crate::tui;
 use crate::tui::TuiEvent;
+use crate::width::display_width;
 use crossterm::event::KeyCode;
 use crossterm::event::KeyEvent;
+use crossterm::event::MouseEvent;
+use crossterm::event::MouseEventKind;
 use ratatui::buffer::Buffer;
 use ratatui::buffer::Cell;
 use ratatui::layout::Rect;
@@ -54,7 +60,12 @@ use ratatui::widgets::Wrap;
 use scrolling::CellRenderable;
 use scrolling::HyperlinkLinesRenderable;
 use scrolling::render_offset_content;
+use search::InputOutcome;
+use search::SearchHighlight;
+use search::SearchSource;
+use search::TranscriptSearch;
 
+#[allow(clippy::large_enum_variant)]
 pub(crate) enum Overlay {
     Transcript(TranscriptOverlay),
     Static(StaticOverlay),
@@ -162,6 +173,8 @@ struct PagerView {
     scroll_percentage_visible: bool,
     /// If set, on next render ensure this chunk is visible.
     pending_scroll_chunk: Option<usize>,
+    /// If set, on next render ensure this row within a chunk is visible.
+    pending_scroll_row: Option<(usize, usize)>,
 }
 
 impl PagerView {
@@ -180,6 +193,7 @@ impl PagerView {
             last_rendered_height: None,
             scroll_percentage_visible: true,
             pending_scroll_chunk: None,
+            pending_scroll_row: None,
         }
     }
 
@@ -199,7 +213,9 @@ impl PagerView {
         self.last_rendered_height = Some(content_height);
         // If there is a pending request to scroll a specific chunk into view,
         // satisfy it now that wrapping is up to date for this width.
-        if let Some(idx) = self.pending_scroll_chunk.take() {
+        if let Some((idx, row)) = self.pending_scroll_row.take() {
+            self.ensure_row_visible(idx, row, content_area);
+        } else if let Some(idx) = self.pending_scroll_chunk.take() {
             self.ensure_chunk_visible(idx, content_area);
         }
         self.scroll_offset = self
@@ -335,6 +351,21 @@ impl PagerView {
         Ok(())
     }
 
+    fn handle_mouse_event(&mut self, tui: &mut tui::Tui, mouse_event: MouseEvent) -> Result<()> {
+        match mouse_event.kind {
+            MouseEventKind::ScrollUp => {
+                self.scroll_offset = self.scroll_offset.saturating_sub(/*rhs*/ 3);
+            }
+            MouseEventKind::ScrollDown => {
+                self.scroll_offset = self.scroll_offset.saturating_add(/*rhs*/ 3);
+            }
+            _ => return Ok(()),
+        }
+        tui.frame_requester()
+            .schedule_frame_in(crate::tui::TARGET_FRAME_INTERVAL);
+        Ok(())
+    }
+
     /// Returns the height of one page in content rows.
     ///
     /// Prefers the last rendered content height (excluding header/footer chrome);
@@ -383,6 +414,16 @@ impl PagerView {
         self.pending_scroll_chunk = Some(chunk_index);
     }
 
+    fn scroll_row_into_view(&mut self, chunk_index: usize, row: usize) {
+        self.pending_scroll_row = Some((chunk_index, row));
+        self.pending_scroll_chunk = None;
+    }
+
+    fn cancel_pending_scroll(&mut self) {
+        self.pending_scroll_chunk = None;
+        self.pending_scroll_row = None;
+    }
+
     fn ensure_chunk_visible(&mut self, idx: usize, area: Rect) {
         if area.height == 0 || idx >= self.renderables.len() {
             return;
@@ -400,6 +441,28 @@ impl PagerView {
             self.scroll_offset = first;
         } else if last > current_bottom {
             self.scroll_offset = last.saturating_sub(area.height.saturating_sub(1) as usize);
+        }
+    }
+
+    fn ensure_row_visible(&mut self, idx: usize, row: usize, area: Rect) {
+        if area.height == 0 || idx >= self.renderables.len() {
+            return;
+        }
+        let first = self
+            .renderables
+            .iter()
+            .take(idx)
+            .map(|renderable| renderable.desired_height(area.width) as usize)
+            .sum::<usize>();
+        let height = self.renderables[idx].desired_height(area.width) as usize;
+        let target = first.saturating_add(row.min(height.saturating_sub(1)));
+        let current_bottom = self
+            .scroll_offset
+            .saturating_add(area.height.saturating_sub(1) as usize);
+        if target < self.scroll_offset {
+            self.scroll_offset = target;
+        } else if target > current_bottom {
+            self.scroll_offset = target.saturating_sub(area.height.saturating_sub(1) as usize);
         }
     }
 }
@@ -480,8 +543,19 @@ pub(crate) struct TranscriptOverlay {
     highlight_cell: Option<usize>,
     /// Cache key for the render-only live tail appended after committed cells.
     live_tail_key: Option<LiveTailKey>,
+    /// Current visible live-tail lines, retained for semantic search and renderable rebuilds.
+    live_tail_lines: Option<Vec<HyperlinkLine>>,
+    search: TranscriptSearch,
     history_state: TranscriptHistoryState,
+    fullscreen_review_actions_enabled: bool,
+    prompt_navigation_cell: Option<usize>,
     is_done: bool,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum PromptDirection {
+    Previous,
+    Next,
 }
 
 /// Cache key for the active-cell "live tail" appended to the transcript overlay.
@@ -505,12 +579,14 @@ impl TranscriptOverlay {
     /// This overlay does not own the "active cell"; callers may optionally append a live tail via
     /// `sync_live_tail` during draws to reflect in-flight activity.
     pub(crate) fn new(transcript_cells: Vec<Arc<dyn HistoryCell>>, keymap: PagerKeymap) -> Self {
+        let search = TranscriptSearch::default();
         Self {
             view: PagerView::new(
                 Self::render_cells(
                     &transcript_cells,
                     /*highlight_cell*/ None,
                     TranscriptHistoryState::Idle,
+                    &search,
                 ),
                 "T R A N S C R I P T".to_string(),
                 usize::MAX,
@@ -519,9 +595,17 @@ impl TranscriptOverlay {
             cells: transcript_cells,
             highlight_cell: None,
             live_tail_key: None,
+            live_tail_lines: None,
+            search,
             history_state: TranscriptHistoryState::Idle,
+            fullscreen_review_actions_enabled: false,
+            prompt_navigation_cell: None,
             is_done: false,
         }
+    }
+
+    pub(crate) fn set_fullscreen_review_actions_enabled(&mut self, enabled: bool) {
+        self.fullscreen_review_actions_enabled = enabled;
     }
 
     pub(crate) fn set_history_state(
@@ -544,8 +628,7 @@ impl TranscriptOverlay {
             .iter()
             .any(|cell| cell.as_any().is::<SessionInfoCell>())
         {
-            let live_tail = self.take_live_tail_renderable();
-            self.rebuild_renderables(live_tail);
+            self.rebuild_renderables();
         }
         previous
     }
@@ -554,11 +637,12 @@ impl TranscriptOverlay {
         cells: &[Arc<dyn HistoryCell>],
         highlight_cell: Option<usize>,
         history_state: TranscriptHistoryState,
+        search: &TranscriptSearch,
     ) -> Vec<Box<dyn Renderable>> {
         cells
             .iter()
             .enumerate()
-            .map(|(i, cell)| Self::render_cell(cell, i, highlight_cell, history_state))
+            .map(|(i, cell)| Self::render_cell(cell, i, highlight_cell, history_state, search))
             .collect()
     }
 
@@ -568,6 +652,7 @@ impl TranscriptOverlay {
         index: usize,
         highlight_cell: Option<usize>,
         history_state: TranscriptHistoryState,
+        search: &TranscriptSearch,
     ) -> Box<dyn Renderable> {
         if cell.as_any().is::<SessionInfoCell>()
             && let Some(placeholder) = history_state.session_header_placeholder()
@@ -577,6 +662,7 @@ impl TranscriptOverlay {
         let cell_renderable = CellRenderable {
             cell: cell.clone(),
             highlighted: highlight_cell == Some(index),
+            search: Self::search_highlight(search, &SearchSource::cell(index, cell)),
         };
         let mut cell_renderable: Box<dyn Renderable> = if cell.has_stable_transcript_height() {
             Box::new(CachedRenderable::new(cell_renderable))
@@ -594,6 +680,20 @@ impl TranscriptOverlay {
         cell_renderable
     }
 
+    fn search_highlight(
+        search: &TranscriptSearch,
+        source: &SearchSource,
+    ) -> Option<SearchHighlight> {
+        let (query, _, _) = search.effective_results();
+        (!query.is_empty()).then(|| SearchHighlight {
+            query: Arc::from(query),
+            selected_occurrence: search
+                .effective_selected_match()
+                .filter(|selected| &selected.source == source)
+                .map(|selected| selected.source_ordinal),
+        })
+    }
+
     /// Insert a committed history cell while keeping any cached live tail.
     ///
     /// The live tail is temporarily removed, the new committed cell is appended,
@@ -605,6 +705,7 @@ impl TranscriptOverlay {
     /// the overlay was scrolled to bottom before insertion, it remains pinned to bottom after the
     /// insertion to preserve the "follow along" behavior.
     pub(crate) fn insert_cell(&mut self, cell: Arc<dyn HistoryCell>) {
+        self.prompt_navigation_cell = None;
         let follow_bottom = self.view.is_scrolled_to_bottom();
         let had_prior_cells = !self.cells.is_empty();
         let tail_renderable = self.take_live_tail_renderable();
@@ -613,10 +714,14 @@ impl TranscriptOverlay {
             self.cells.len(),
             self.highlight_cell,
             self.history_state,
+            &self.search,
         );
         self.cells.push(cell);
         self.view.renderables.push(cell_renderable);
-        if let Some(tail) = tail_renderable {
+        if self.has_effective_search_query() {
+            self.refresh_search_results();
+            self.rebuild_renderables();
+        } else if let Some(tail) = tail_renderable {
             let tail = if !had_prior_cells
                 && self
                     .live_tail_key
@@ -654,14 +759,85 @@ impl TranscriptOverlay {
         self.view.keymap.jump_top.is_pressed(key_event)
     }
 
+    pub(crate) fn requests_native_scrollback(&self, key_event: KeyEvent) -> bool {
+        self.view.keymap.native_scrollback.is_pressed(key_event)
+    }
+
+    pub(crate) fn requests_external_editor(&self, key_event: KeyEvent) -> bool {
+        self.view.keymap.open_in_editor.is_pressed(key_event)
+    }
+
+    fn jump_prompt(&mut self, direction: PromptDirection, area: Rect) -> bool {
+        let pager_area = Rect::new(
+            area.x,
+            area.y,
+            area.width,
+            area.height.saturating_sub(/*rhs*/ 3),
+        );
+        let content_area = self.view.content_area(pager_area);
+        let content_height = self.view.content_height(content_area.width);
+        let max_top = content_height.saturating_sub(content_area.height as usize);
+        let current = self.view.scroll_offset.min(max_top);
+        let mut top = 0usize;
+        let mut prompts = Vec::new();
+
+        for (index, (cell, renderable)) in self.cells.iter().zip(&self.view.renderables).enumerate()
+        {
+            if cell.as_any().is::<UserHistoryCell>() {
+                prompts.push((index, top));
+            }
+            top = top.saturating_add(renderable.desired_height(content_area.width) as usize);
+        }
+
+        let target = match (direction, self.prompt_navigation_cell) {
+            (PromptDirection::Previous, Some(current_index)) => prompts
+                .iter()
+                .rev()
+                .find(|(index, _)| *index < current_index)
+                .copied(),
+            (PromptDirection::Next, Some(current_index)) => prompts
+                .iter()
+                .find(|(index, _)| *index > current_index)
+                .copied(),
+            (PromptDirection::Previous, None) if current == max_top => prompts
+                .iter()
+                .rev()
+                .find(|(_, prompt_top)| *prompt_top > current)
+                .or_else(|| {
+                    prompts
+                        .iter()
+                        .rev()
+                        .find(|(_, prompt_top)| *prompt_top < current)
+                })
+                .copied(),
+            (PromptDirection::Previous, None) => prompts
+                .iter()
+                .rev()
+                .find(|(_, prompt_top)| *prompt_top < current)
+                .copied(),
+            (PromptDirection::Next, None) => prompts
+                .iter()
+                .find(|(_, prompt_top)| *prompt_top > current)
+                .copied(),
+        };
+        let Some((target_index, target_top)) = target else {
+            return false;
+        };
+        self.view.pending_scroll_chunk = None;
+        self.view.pending_scroll_row = None;
+        self.view.scroll_offset = target_top;
+        self.prompt_navigation_cell = Some(target_index);
+        true
+    }
+
     /// Prepends history without moving visible content and returns its insertion index.
     pub(crate) fn prepend(&mut self, cells: Vec<Arc<dyn HistoryCell>>, width: u16) -> usize {
         if cells.is_empty() {
             return 0;
         }
+        self.prompt_navigation_cell = None;
         let follow_bottom = self.view.is_scrolled_to_bottom();
         let previous_height = self.view.content_height(width);
-        let live_tail = self.take_live_tail_renderable();
         let added_cells = cells.len();
         let insert_at = self
             .cells
@@ -679,7 +855,13 @@ impl TranscriptOverlay {
                 *index = index.saturating_add(added_cells);
             }
         }
-        self.rebuild_renderables(live_tail);
+        if let Some((index, _)) = self.view.pending_scroll_row.as_mut()
+            && *index >= insert_at
+        {
+            *index = index.saturating_add(added_cells);
+        }
+        self.refresh_search_results();
+        self.rebuild_renderables();
         let content_height = self.view.content_height(width);
         self.view.scroll_offset = if follow_bottom {
             usize::MAX
@@ -698,8 +880,8 @@ impl TranscriptOverlay {
     /// This is used when existing history is trimmed (for example after rollback) so the
     /// transcript overlay immediately reflects the same committed cells as the main transcript.
     pub(crate) fn replace_cells(&mut self, cells: Vec<Arc<dyn HistoryCell>>) {
+        self.prompt_navigation_cell = None;
         let follow_bottom = self.view.is_scrolled_to_bottom();
-        let live_tail = self.take_live_tail_renderable();
         self.cells = cells;
         if self
             .highlight_cell
@@ -707,7 +889,8 @@ impl TranscriptOverlay {
         {
             self.highlight_cell = None;
         }
-        self.rebuild_renderables(live_tail);
+        self.refresh_search_results();
+        self.rebuild_renderables();
         if follow_bottom {
             self.view.scroll_offset = usize::MAX;
         }
@@ -725,13 +908,13 @@ impl TranscriptOverlay {
         range: std::ops::Range<usize>,
         consolidated: Arc<dyn HistoryCell>,
     ) {
+        self.prompt_navigation_cell = None;
         let follow_bottom = self.view.is_scrolled_to_bottom();
         // Clamp the range to the overlay's cell count to avoid panic if the overlay has fewer
         // cells than the main transcript (e.g. cells were inserted after the overlay has opened).
         let clamped_end = range.end.min(self.cells.len());
         let clamped_start = range.start.min(clamped_end);
         if clamped_start < clamped_end {
-            let live_tail = self.take_live_tail_renderable();
             let removed = clamped_end - clamped_start;
             if let Some(highlight_cell) = self.highlight_cell.as_mut()
                 && *highlight_cell >= clamped_start
@@ -750,7 +933,8 @@ impl TranscriptOverlay {
             {
                 self.highlight_cell = None;
             }
-            self.rebuild_renderables(live_tail);
+            self.refresh_search_results();
+            self.rebuild_renderables();
         }
         if follow_bottom {
             self.view.scroll_offset = usize::MAX;
@@ -786,19 +970,32 @@ impl TranscriptOverlay {
             return;
         }
         let follow_bottom = self.view.is_scrolled_to_bottom();
+        let previous_revision = self.live_tail_key.map(|key| key.revision);
 
         self.take_live_tail_renderable();
         self.live_tail_key = next_key;
+        self.live_tail_lines = next_key
+            .map(|_| compute_lines(width).unwrap_or_default())
+            .filter(|lines| !lines.is_empty());
 
-        if let Some(key) = next_key {
-            let lines = compute_lines(width).unwrap_or_default();
-            if !lines.is_empty() {
-                self.view.renderables.push(Self::live_tail_renderable(
-                    lines,
-                    !self.cells.is_empty(),
-                    key.is_stream_continuation,
-                ));
-            }
+        let semantic_tail_changed = previous_revision != next_key.map(|key| key.revision);
+        if semantic_tail_changed {
+            self.refresh_search_results();
+        }
+        if semantic_tail_changed && self.has_effective_search_query() {
+            self.rebuild_renderables();
+        } else if let (Some(key), Some(lines)) = (next_key, self.live_tail_lines.clone()) {
+            self.view.renderables.push(Self::live_tail_renderable(
+                lines,
+                !self.cells.is_empty(),
+                key.is_stream_continuation,
+                Self::search_highlight(
+                    &self.search,
+                    &SearchSource::LiveTail {
+                        revision: key.revision,
+                    },
+                ),
+            ));
         }
         if follow_bottom {
             self.view.scroll_offset = usize::MAX;
@@ -806,22 +1003,8 @@ impl TranscriptOverlay {
     }
 
     pub(crate) fn set_highlight_cell(&mut self, cell: Option<usize>) {
-        let previous = self.highlight_cell;
         self.highlight_cell = cell;
-        // Highlighting changes only these cells' styling. Keep the other renderables and their
-        // cached heights so moving between prompts does not lay out the entire transcript again.
-        if previous != cell {
-            for index in [previous, cell].into_iter().flatten() {
-                if let Some(history_cell) = self.cells.get(index) {
-                    self.view.renderables[index] = Self::render_cell(
-                        history_cell,
-                        index,
-                        self.highlight_cell,
-                        self.history_state,
-                    );
-                }
-            }
-        }
+        self.rebuild_renderables();
         if let Some(idx) = self.highlight_cell {
             self.view.scroll_chunk_into_view(idx);
         }
@@ -835,12 +1018,25 @@ impl TranscriptOverlay {
         self.view.is_scrolled_to_bottom()
     }
 
-    // Detach the live tail before changing cells: their old count identifies the tail renderable.
-    fn rebuild_renderables(&mut self, tail_renderable: Option<Box<dyn Renderable>>) {
-        self.view.renderables =
-            Self::render_cells(&self.cells, self.highlight_cell, self.history_state);
-        if let Some(tail) = tail_renderable {
-            self.view.renderables.push(tail);
+    fn rebuild_renderables(&mut self) {
+        self.view.renderables = Self::render_cells(
+            &self.cells,
+            self.highlight_cell,
+            self.history_state,
+            &self.search,
+        );
+        if let (Some(key), Some(lines)) = (self.live_tail_key, self.live_tail_lines.clone()) {
+            self.view.renderables.push(Self::live_tail_renderable(
+                lines,
+                !self.cells.is_empty(),
+                key.is_stream_continuation,
+                Self::search_highlight(
+                    &self.search,
+                    &SearchSource::LiveTail {
+                        revision: key.revision,
+                    },
+                ),
+            ));
         }
     }
 
@@ -857,9 +1053,13 @@ impl TranscriptOverlay {
         lines: Vec<HyperlinkLine>,
         has_prior_cells: bool,
         is_stream_continuation: bool,
+        search: Option<SearchHighlight>,
     ) -> Box<dyn Renderable> {
         let mut renderable: Box<dyn Renderable> =
-            Box::new(CachedRenderable::new(HyperlinkLinesRenderable { lines }));
+            Box::new(CachedRenderable::new(HyperlinkLinesRenderable {
+                lines,
+                search,
+            }));
         if has_prior_cells && !is_stream_continuation {
             renderable = Box::new(InsetRenderable::new(
                 renderable,
@@ -871,9 +1071,229 @@ impl TranscriptOverlay {
         renderable
     }
 
+    fn has_effective_search_query(&self) -> bool {
+        !self.search.effective_results().0.is_empty()
+    }
+
+    fn refresh_search_results(&mut self) {
+        let accepted_query = self.search.accepted_query().to_string();
+        let draft_query = self.search.draft_query().map(str::to_string);
+        let live_tail = self.live_tail_key.and_then(|key| {
+            self.live_tail_lines
+                .as_deref()
+                .map(|lines| (key.revision, lines))
+        });
+        let accepted_matches =
+            search::find_matches(&self.cells, live_tail, accepted_query.as_str());
+        self.search.refresh_accepted_matches(accepted_matches);
+        if let Some(draft_query) = draft_query {
+            let draft_matches = search::find_matches(&self.cells, live_tail, draft_query.as_str());
+            self.search.refresh_draft_matches(draft_matches);
+        }
+    }
+
+    fn begin_search(&mut self) {
+        self.search.begin(self.view.scroll_offset);
+        self.view.cancel_pending_scroll();
+        self.rebuild_renderables();
+    }
+
+    fn handle_search_input_key(&mut self, key_event: KeyEvent) -> bool {
+        match self.search.handle_input_key(key_event) {
+            InputOutcome::Ignored => false,
+            InputOutcome::CursorMoved => true,
+            InputOutcome::QueryChanged => {
+                let query = self.search.draft_query().unwrap_or_default().to_string();
+                let live_tail = self.live_tail_key.and_then(|key| {
+                    self.live_tail_lines
+                        .as_deref()
+                        .map(|lines| (key.revision, lines))
+                });
+                let matches = search::find_matches(&self.cells, live_tail, &query);
+                self.search.set_draft_matches(matches);
+                self.rebuild_renderables();
+                true
+            }
+            InputOutcome::Accepted => {
+                self.rebuild_renderables();
+                true
+            }
+            InputOutcome::Cancelled {
+                prior_scroll_offset,
+            } => {
+                self.view.scroll_offset = prior_scroll_offset;
+                self.view.cancel_pending_scroll();
+                self.rebuild_renderables();
+                true
+            }
+        }
+    }
+
+    fn handle_search_paste(&mut self, pasted: &str) -> bool {
+        let Some(pasted) = normalize_pasted_search_query(pasted) else {
+            return false;
+        };
+        if !self.search.insert_pasted_text(&pasted) {
+            return false;
+        }
+        let query = self.search.draft_query().unwrap_or_default().to_string();
+        let live_tail = self.live_tail_key.and_then(|key| {
+            self.live_tail_lines
+                .as_deref()
+                .map(|lines| (key.revision, lines))
+        });
+        let matches = search::find_matches(&self.cells, live_tail, &query);
+        self.search.set_draft_matches(matches);
+        self.rebuild_renderables();
+        true
+    }
+
+    fn navigate_search_matches(&mut self, direction: search::MatchDirection) -> bool {
+        if !self.search.navigate(direction) {
+            return false;
+        }
+        self.rebuild_renderables();
+        true
+    }
+
+    fn queue_pending_search_jump(&mut self, width: u16) {
+        let query = self.search.effective_results().0.to_string();
+        let Some(selected) = self.search.take_pending_jump() else {
+            return;
+        };
+        match selected.source {
+            SearchSource::Cell { index, .. } => {
+                let Some(cell) = self.cells.get(index) else {
+                    return;
+                };
+                let lines = cell.transcript_hyperlink_lines(width);
+                let inset = usize::from(index > 0 && !cell.is_stream_continuation());
+                let row = search::occurrence_row(&lines, &query, selected.source_ordinal, width)
+                    .map(|row| row.saturating_add(inset));
+                if let Some(row) = row {
+                    self.view.scroll_row_into_view(index, row);
+                } else {
+                    self.view.scroll_chunk_into_view(index);
+                }
+            }
+            SearchSource::LiveTail { revision } => {
+                let Some(key) = self.live_tail_key.filter(|key| key.revision == revision) else {
+                    return;
+                };
+                let Some(lines) = self.live_tail_lines.as_deref() else {
+                    return;
+                };
+                let inset = usize::from(!self.cells.is_empty() && !key.is_stream_continuation);
+                let row = search::occurrence_row(lines, &query, selected.source_ordinal, width)
+                    .map(|row| row.saturating_add(inset));
+                let index = self.cells.len();
+                if let Some(row) = row {
+                    self.view.scroll_row_into_view(index, row);
+                } else {
+                    self.view.scroll_chunk_into_view(index);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn is_search_input_active(&self) -> bool {
+        self.search.is_editing()
+    }
+
+    pub(crate) fn cursor_position(&self, area: Rect) -> Option<(u16, u16)> {
+        let cursor = self.search.draft_cursor()?;
+        if area.width == 0 || area.height < 3 {
+            return None;
+        }
+        let query = self.search.draft_query()?;
+        let prefix_width = display_width(" Search › ");
+        let query_width = display_width(&query[..cursor]);
+        let x = area
+            .x
+            .saturating_add((prefix_width + query_width).try_into().unwrap_or(u16::MAX))
+            .min(area.right().saturating_sub(1));
+        Some((x, area.y.saturating_add(area.height.saturating_sub(3))))
+    }
+
     fn render_hints(&self, area: Rect, buf: &mut Buffer) {
         let line1 = Rect::new(area.x, area.y, area.width, 1);
         let line2 = Rect::new(area.x, area.y.saturating_add(1), area.width, 1);
+        let line3 = Rect::new(area.x, area.y.saturating_add(2), area.width, 1);
+        let (query, matches, selected) = self.search.effective_results();
+        if self.search.is_editing() {
+            let status = if matches.is_empty() {
+                " no matches".to_string()
+            } else {
+                format!(
+                    " {}/{}",
+                    selected.unwrap_or(/*default*/ 0) + 1,
+                    matches.len()
+                )
+            };
+            vec![" Search › ".dim(), query.to_string().into(), status.dim()]
+                .into_iter()
+                .collect::<Line<'static>>()
+                .render(line1, buf);
+            if let Some(notice) = self.search.notice() {
+                format!(" {notice}").dim().render(line2, buf);
+            } else {
+                " Type to search the full transcript"
+                    .dim()
+                    .render(line2, buf);
+            }
+            render_key_hints(
+                line3,
+                buf,
+                &[
+                    (vec![key_hint::plain(KeyCode::Enter).into()], "to accept"),
+                    (vec![key_hint::plain(KeyCode::Esc).into()], "to cancel"),
+                ],
+            );
+            return;
+        }
+        if !query.is_empty() {
+            let status = if matches.is_empty() {
+                "no matches".to_string()
+            } else {
+                format!(
+                    "{}/{}",
+                    selected.unwrap_or(/*default*/ 0) + 1,
+                    matches.len()
+                )
+            };
+            let mut spans = vec![
+                " Search: ".dim(),
+                query.to_string().into(),
+                format!(" [{status}]").dim(),
+            ];
+            if let Some(notice) = self.search.notice() {
+                spans.push(format!(" | {notice}").dim());
+            }
+            Line::from(spans).render(line1, buf);
+            render_navigation_hints(line2, buf, &self.view.keymap);
+            render_key_hints(
+                line3,
+                buf,
+                &[
+                    (
+                        vec![key_hint::plain(KeyCode::Char('/')).into()],
+                        "to search",
+                    ),
+                    (
+                        vec![
+                            key_hint::plain(KeyCode::Char('n')).into(),
+                            key_hint::shift(KeyCode::Char('n')).into(),
+                        ],
+                        "to match",
+                    ),
+                    (
+                        first_or_empty(&self.view.keymap, "close", &self.view.keymap.close),
+                        "to quit",
+                    ),
+                ],
+            );
+            return;
+        }
         render_navigation_hints(line1, buf, &self.view.keymap);
 
         let mut pairs: Vec<(Vec<ShortcutHint>, &str)> = vec![(
@@ -897,6 +1317,37 @@ impl TranscriptOverlay {
             pairs.push((vec![key_hint::plain(KeyCode::Esc).into()], "to edit prev"));
         }
         render_key_hints(line2, buf, &pairs);
+
+        let mut prompt_keys = first_or_empty(
+            &self.view.keymap,
+            "previous_prompt",
+            &self.view.keymap.previous_prompt,
+        );
+        prompt_keys.extend(first_or_empty(
+            &self.view.keymap,
+            "next_prompt",
+            &self.view.keymap.next_prompt,
+        ));
+        let mut review_pairs = vec![(prompt_keys, "to prompt")];
+        if self.fullscreen_review_actions_enabled {
+            review_pairs.push((
+                first_or_empty(
+                    &self.view.keymap,
+                    "native_scrollback",
+                    &self.view.keymap.native_scrollback,
+                ),
+                "native scrollback",
+            ));
+            review_pairs.push((
+                first_or_empty(
+                    &self.view.keymap,
+                    "open_in_editor",
+                    &self.view.keymap.open_in_editor,
+                ),
+                "editor",
+            ));
+        }
+        render_key_hints(line3, buf, &review_pairs);
     }
 
     pub(crate) fn render(&mut self, area: Rect, buf: &mut Buffer) {
@@ -907,6 +1358,7 @@ impl TranscriptOverlay {
         let top_h = area.height.saturating_sub(3);
         let top = Rect::new(area.x, area.y, area.width, top_h);
         let bottom = Rect::new(area.x, area.y + top_h, area.width, 3);
+        self.queue_pending_search_jump(top.width);
         self.view.render(top, buf);
         self.render_history_state(top, buf);
         self.render_hints(bottom, buf);
@@ -939,18 +1391,68 @@ impl TranscriptOverlay {
 impl TranscriptOverlay {
     pub(crate) fn handle_event(&mut self, tui: &mut tui::Tui, event: TuiEvent) -> Result<()> {
         match event {
-            TuiEvent::Key(key_event) => match key_event {
-                e if self.view.keymap.close.is_pressed(e)
-                    || self.view.keymap.close_transcript.is_pressed(e) =>
+            TuiEvent::Key(key_event) => {
+                if self.search.is_editing() {
+                    if self.view.keymap.close_transcript.is_pressed(key_event) {
+                        self.is_done = true;
+                        return Ok(());
+                    }
+                    if self.handle_search_input_key(key_event) {
+                        tui.frame_requester().schedule_frame();
+                    }
+                    return Ok(());
+                }
+                if search::is_search_start(key_event) {
+                    self.prompt_navigation_cell = None;
+                    self.begin_search();
+                    tui.frame_requester().schedule_frame();
+                    return Ok(());
+                }
+                if let Some(direction) = search::match_direction(key_event)
+                    && self.navigate_search_matches(direction)
+                {
+                    self.prompt_navigation_cell = None;
+                    tui.frame_requester().schedule_frame();
+                    return Ok(());
+                }
+                if self.view.keymap.previous_prompt.is_pressed(key_event) {
+                    if self.jump_prompt(PromptDirection::Previous, tui.terminal.viewport_area) {
+                        tui.frame_requester().schedule_frame();
+                    }
+                    return Ok(());
+                }
+                if self.view.keymap.next_prompt.is_pressed(key_event) {
+                    if self.jump_prompt(PromptDirection::Next, tui.terminal.viewport_area) {
+                        tui.frame_requester().schedule_frame();
+                    }
+                    return Ok(());
+                }
+                if self.view.keymap.close.is_pressed(key_event)
+                    || self.view.keymap.close_transcript.is_pressed(key_event)
                 {
                     self.is_done = true;
                     Ok(())
+                } else {
+                    self.prompt_navigation_cell = None;
+                    self.view.handle_key_event(tui, key_event)
                 }
-                other => self.view.handle_key_event(tui, other),
-            },
+            }
+            TuiEvent::Paste(pasted) if self.search.is_editing() => {
+                if self.handle_search_paste(&pasted) {
+                    tui.frame_requester().schedule_frame();
+                }
+                Ok(())
+            }
+            TuiEvent::Mouse(mouse_event) => {
+                self.prompt_navigation_cell = None;
+                self.view.handle_mouse_event(tui, mouse_event)
+            }
             TuiEvent::Draw | TuiEvent::Resume | TuiEvent::Resize(_) | TuiEvent::FocusGained => {
                 tui.draw(u16::MAX, |frame| {
                     self.render(frame.area(), frame.buffer);
+                    if let Some(position) = self.cursor_position(frame.area()) {
+                        frame.set_cursor_position(position);
+                    }
                 })?;
                 Ok(())
             }
@@ -1022,6 +1524,7 @@ impl StaticOverlay {
                 }
                 other => self.view.handle_key_event(tui, other),
             },
+            TuiEvent::Mouse(mouse_event) => self.view.handle_mouse_event(tui, mouse_event),
             TuiEvent::Draw | TuiEvent::Resume | TuiEvent::Resize(_) | TuiEvent::FocusGained => {
                 tui.draw(u16::MAX, |frame| {
                     self.render(frame.area(), frame.buffer);
@@ -1037,6 +1540,14 @@ impl StaticOverlay {
 }
 
 #[cfg(test)]
+#[path = "pager_overlay/transcript_search_tests.rs"]
+mod transcript_search_tests;
+
+#[cfg(test)]
+#[path = "pager_overlay/transcript_navigation_tests.rs"]
+mod transcript_navigation_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     use crate::history_cell::ReviewDecision;
@@ -1049,6 +1560,41 @@ mod tests {
     use std::sync::atomic::AtomicUsize;
     use std::sync::atomic::Ordering;
     use std::time::Duration;
+
+    #[tokio::test]
+    async fn pager_mouse_wheel_updates_scroll_offset() {
+        let mut view = PagerView::new(
+            vec![Box::new(Paragraph::new(vec![Line::from("line"); 20]))],
+            "TEST".to_string(),
+            /*scroll_offset*/ 0,
+            crate::keymap::RuntimeKeymap::defaults().pager,
+        );
+        let mut tui = crate::tui::test_support::make_test_tui().expect("test tui");
+
+        view.handle_mouse_event(
+            &mut tui,
+            MouseEvent {
+                kind: MouseEventKind::ScrollDown,
+                column: 0,
+                row: 0,
+                modifiers: crossterm::event::KeyModifiers::NONE,
+            },
+        )
+        .expect("scroll down");
+        assert_eq!(view.scroll_offset, 3);
+
+        view.handle_mouse_event(
+            &mut tui,
+            MouseEvent {
+                kind: MouseEventKind::ScrollUp,
+                column: 0,
+                row: 0,
+                modifiers: crossterm::event::KeyModifiers::NONE,
+            },
+        )
+        .expect("scroll up");
+        assert_eq!(view.scroll_offset, 0);
+    }
 
     use crate::diff_model::FileChange;
     use crate::exec_cell::CommandOutput;

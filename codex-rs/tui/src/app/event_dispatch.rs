@@ -306,6 +306,10 @@ impl App {
             AppEvent::RawOutputModeChanged { enabled } => {
                 self.apply_raw_output_mode(tui, enabled, /*notify*/ false);
             }
+            AppEvent::TuiRenderModeRequested { mode } => {
+                self.handle_tui_render_mode_request(tui, app_server, mode)
+                    .await;
+            }
             AppEvent::ClearUiAndSubmitUserMessage { text } => {
                 self.clear_terminal_ui(tui, /*redraw_header*/ false)?;
                 self.reset_app_ui_state_after_clear();
@@ -639,6 +643,7 @@ impl App {
                 self.begin_initial_history_replay_buffer();
             }
             AppEvent::BeginThreadSwitchHistoryReplayBuffer => {
+                self.begin_transcript_identity_replay(self.active_thread_id);
                 self.begin_thread_switch_history_replay_buffer();
             }
             AppEvent::ResetTranscriptForThreadSwitch => {
@@ -654,6 +659,7 @@ impl App {
                     .thread_id()
                     .is_some_and(|thread_id| app_server.has_older_history(thread_id));
                 self.finish_initial_history_replay_buffer(tui);
+                self.finish_transcript_identity_replay();
             }
             AppEvent::ConsolidateAgentMessage {
                 source,
@@ -682,8 +688,7 @@ impl App {
                     Arc::new(history_cell::new_proposed_plan(source, &self.config.cwd));
 
                 if start < end {
-                    self.transcript_cells
-                        .splice(start..end, std::iter::once(consolidated.clone()));
+                    self.consolidate_transcript_cells(start..end, consolidated.clone());
 
                     if let Some(Overlay::Transcript(t)) = &mut self.overlay {
                         t.consolidate_cells(start..end, consolidated.clone());
@@ -692,7 +697,7 @@ impl App {
 
                     self.finish_required_stream_reflow(tui)?;
                 } else {
-                    self.transcript_cells.push(consolidated.clone());
+                    self.push_transcript_cell(consolidated.clone());
                     if let Some(Overlay::Transcript(t)) = &mut self.overlay {
                         t.insert_cell(consolidated.clone());
                         tui.frame_requester().schedule_frame();
@@ -2843,8 +2848,16 @@ impl App {
                 self.apply_agent_picker_thread_refresh(primary_thread_id, request_id, result);
             }
             AppEvent::SelectAgentThread(thread_id) => {
-                self.select_agent_thread_and_discard_side(tui, app_server, thread_id)
-                    .await?;
+                self.pending_agent_thread_id = Some(thread_id);
+                tui.frame_requester().schedule_frame();
+                let switch_result = self
+                    .select_agent_thread_and_discard_side(tui, app_server, thread_id)
+                    .await;
+                if self.pending_agent_thread_id == Some(thread_id) {
+                    self.pending_agent_thread_id = None;
+                }
+                tui.frame_requester().schedule_frame();
+                switch_result?;
             }
             AppEvent::StartSide {
                 parent_thread_id,
@@ -3419,6 +3432,7 @@ impl App {
                 }
             }
         }
+        crate::fullscreen_startup_health::mark_started();
         match mode {
             ExitMode::ShutdownFirst | ExitMode::ShutdownAfterInterrupt => {
                 // Mark the thread we are explicitly shutting down for exit so

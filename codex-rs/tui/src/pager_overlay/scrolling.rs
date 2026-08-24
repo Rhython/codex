@@ -2,6 +2,8 @@
 
 use std::sync::Arc;
 
+use super::search::SearchHighlight;
+use super::search::highlight_lines;
 use crate::history_cell::HistoryCell;
 use crate::history_cell::UserHistoryCell;
 use crate::render::renderable::Renderable;
@@ -17,6 +19,7 @@ use ratatui::widgets::Widget;
 pub(super) struct CellRenderable {
     pub(super) cell: Arc<dyn HistoryCell>,
     pub(super) highlighted: bool,
+    pub(super) search: Option<SearchHighlight>,
 }
 
 impl Renderable for CellRenderable {
@@ -26,7 +29,10 @@ impl Renderable for CellRenderable {
 
     /// Scroll visible text and hyperlink metadata together without rendering hidden rows.
     fn render_scrolled(&self, area: Rect, buf: &mut Buffer, scroll_offset: u16) -> bool {
-        let hyperlink_lines = self.cell.transcript_hyperlink_lines(area.width);
+        let hyperlink_lines = highlight_lines(
+            self.cell.transcript_hyperlink_lines(area.width),
+            self.search.as_ref(),
+        );
         let style = if self.cell.as_any().is::<UserHistoryCell>() {
             if self.highlighted {
                 user_message_style().reversed()
@@ -50,6 +56,7 @@ impl Renderable for CellRenderable {
 /// Renders the optional in-flight transcript tail without allocating hidden rows.
 pub(super) struct HyperlinkLinesRenderable {
     pub(super) lines: Vec<HyperlinkLine>,
+    pub(super) search: Option<SearchHighlight>,
 }
 
 impl Renderable for HyperlinkLinesRenderable {
@@ -59,7 +66,8 @@ impl Renderable for HyperlinkLinesRenderable {
 
     /// Keep live-tail hyperlinks aligned with the same visible rows as their text.
     fn render_scrolled(&self, area: Rect, buf: &mut Buffer, scroll_offset: u16) -> bool {
-        HyperlinkParagraph::new(&self.lines, Style::default())
+        let lines = highlight_lines(self.lines.clone(), self.search.as_ref());
+        HyperlinkParagraph::new(&lines, Style::default())
             .scroll(scroll_offset)
             .render(area, buf);
         true

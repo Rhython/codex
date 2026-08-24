@@ -3976,14 +3976,33 @@
           "description": "Enable animations (welcome screen, shimmer effects, spinners). Defaults to `true`.",
           "type": "boolean"
         },
-        "auto_recap": {
+        "auto_scroll": {
           "default": true,
-          "description": "Generate automatic conversation recaps when the terminal is unfocused. Defaults to `true`. Disabling this leaves `/recap` available on demand.",
+          "description": "Follow new fullscreen transcript output when the viewport is at the bottom. Defaults to `true`.",
           "type": "boolean"
         },
-        "disable_paste_burst": {
-          "description": "When true, disables burst-paste detection for typed input entirely. All characters are inserted as they are received, and no buffering or placeholder replacement will occur for fast keypress bursts. Overrides the legacy top-level `disable_paste_burst` setting. Defaults to `false`.",
+        "copy_on_select": {
+          "default": false,
+          "description": "Copy a fullscreen transcript selection when the mouse button is released. Defaults to `false`.",
           "type": "boolean"
+        },
+        "fullscreen_output_blocks": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/TuiFullscreenOutputBlocksMode"
+            }
+          ],
+          "default": "auto",
+          "description": "Controls the initial disclosure policy for fullscreen output blocks. Defaults to `auto`."
+        },
+        "fullscreen_repaint": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/TuiFullscreenRepaintMode"
+            }
+          ],
+          "default": "auto",
+          "description": "Controls whether fullscreen mode submits incremental or complete terminal frames. Defaults to `auto`."
         },
         "keymap": {
           "allOf": [
@@ -4079,14 +4098,23 @@
             "pager": {
               "close": null,
               "close_transcript": null,
+              "fullscreen_jump_bottom": null,
+              "fullscreen_jump_top": null,
               "half_page_down": null,
               "half_page_up": null,
               "jump_bottom": null,
               "jump_top": null,
+              "native_scrollback": null,
+              "next_output_block": null,
+              "next_prompt": null,
+              "open_in_editor": null,
               "page_down": null,
               "page_up": null,
+              "previous_output_block": null,
+              "previous_prompt": null,
               "scroll_down": null,
-              "scroll_up": null
+              "scroll_up": null,
+              "toggle_output_block": null
             },
             "vim_normal": {
               "append_after_cursor": null,
@@ -4177,6 +4205,15 @@
           "default": {},
           "description": "Startup tooltip availability NUX state persisted by the TUI."
         },
+        "mouse_mode": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/TuiMouseMode"
+            }
+          ],
+          "default": "full",
+          "description": "Controls which mouse interactions fullscreen mode captures. Defaults to `full`."
+        },
         "notification_condition": {
           "allOf": [
             {
@@ -4228,6 +4265,15 @@
           "description": "Start the TUI in raw scrollback mode for copy-friendly transcript output. Defaults to `false`.",
           "type": "boolean"
         },
+        "render_mode": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/TuiRenderMode"
+            }
+          ],
+          "default": "inline",
+          "description": "Controls how the primary conversation surface is rendered. Defaults to `inline`, which preserves terminal scrollback."
+        },
         "resume_cwd": {
           "allOf": [
             {
@@ -4236,6 +4282,19 @@
           ],
           "default": null,
           "description": "Working directory to use when resuming or forking a session. When unset, prompt if the current and session directories differ."
+        },
+        "scroll_acceleration": {
+          "default": true,
+          "description": "Accelerate repeated fullscreen wheel events. Defaults to `true`.",
+          "type": "boolean"
+        },
+        "scroll_speed": {
+          "default": 3.0,
+          "description": "Base number of transcript rows moved by one fullscreen wheel event. Defaults to `3.0`.",
+          "format": "double",
+          "maximum": 20.0,
+          "minimum": 0.25,
+          "type": "number"
         },
         "session_picker_view": {
           "allOf": [
@@ -4721,6 +4780,58 @@
       },
       "type": "object"
     },
+    "TuiFullscreenOutputBlocksMode": {
+      "description": "Selects the initial disclosure policy for fullscreen tool and activity output blocks.",
+      "oneOf": [
+        {
+          "description": "Choose disclosure from block status and output kind.",
+          "enum": [
+            "auto"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "Start output blocks collapsed.",
+          "enum": [
+            "collapsed"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "Start output blocks expanded.",
+          "enum": [
+            "expanded"
+          ],
+          "type": "string"
+        }
+      ]
+    },
+    "TuiFullscreenRepaintMode": {
+      "description": "Selects how fullscreen frames are committed to the terminal.",
+      "oneOf": [
+        {
+          "description": "Use incremental updates, with automatic full-repaint recovery when the baseline is stale.",
+          "enum": [
+            "auto"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "Prefer incremental updates except when recovering from a backend error.",
+          "enum": [
+            "incremental"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "Rewrite the complete viewport on every frame.",
+          "enum": [
+            "full"
+          ],
+          "type": "string"
+        }
+      ]
+    },
     "TuiGlobalKeymap": {
       "additionalProperties": false,
       "description": "Global keybindings. These are used when a context does not define an override.",
@@ -4970,14 +5081,23 @@
           "default": {
             "close": null,
             "close_transcript": null,
+            "fullscreen_jump_bottom": null,
+            "fullscreen_jump_top": null,
             "half_page_down": null,
             "half_page_up": null,
             "jump_bottom": null,
             "jump_top": null,
+            "native_scrollback": null,
+            "next_output_block": null,
+            "next_prompt": null,
+            "open_in_editor": null,
             "page_down": null,
             "page_up": null,
+            "previous_output_block": null,
+            "previous_prompt": null,
             "scroll_down": null,
-            "scroll_up": null
+            "scroll_up": null,
+            "toggle_output_block": null
           }
         },
         "vim_normal": {
@@ -5175,6 +5295,32 @@
       },
       "type": "object"
     },
+    "TuiMouseMode": {
+      "description": "Selects which mouse interactions the fullscreen TUI captures.",
+      "oneOf": [
+        {
+          "description": "Capture scrolling, clicking, dragging, and hover events.",
+          "enum": [
+            "full"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "Capture mouse reporting but only act on wheel events.",
+          "enum": [
+            "scroll"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "Leave mouse input and native text selection to the terminal.",
+          "enum": [
+            "off"
+          ],
+          "type": "string"
+        }
+      ]
+    },
     "TuiPagerKeymap": {
       "additionalProperties": false,
       "description": "Pager context keybindings for transcript and static overlays.",
@@ -5194,6 +5340,22 @@
             }
           ],
           "description": "Close the transcript overlay via its dedicated toggle key."
+        },
+        "fullscreen_jump_bottom": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/KeybindingsSpec"
+            }
+          ],
+          "description": "Jump to the end of the fullscreen transcript and resume following output."
+        },
+        "fullscreen_jump_top": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/KeybindingsSpec"
+            }
+          ],
+          "description": "Jump to the beginning of the fullscreen transcript."
         },
         "half_page_down": {
           "allOf": [
@@ -5227,6 +5389,38 @@
           ],
           "description": "Jump to the beginning."
         },
+        "native_scrollback": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/KeybindingsSpec"
+            }
+          ],
+          "description": "Temporarily show the complete transcript in terminal-native scrollback."
+        },
+        "next_output_block": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/KeybindingsSpec"
+            }
+          ],
+          "description": "Focus the next foldable output block in fullscreen mode."
+        },
+        "next_prompt": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/KeybindingsSpec"
+            }
+          ],
+          "description": "Jump to the next user prompt in the transcript overlay."
+        },
+        "open_in_editor": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/KeybindingsSpec"
+            }
+          ],
+          "description": "Open the complete transcript in the configured external editor."
+        },
         "page_down": {
           "allOf": [
             {
@@ -5243,6 +5437,22 @@
           ],
           "description": "Scroll up by one page."
         },
+        "previous_output_block": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/KeybindingsSpec"
+            }
+          ],
+          "description": "Focus the previous foldable output block in fullscreen mode."
+        },
+        "previous_prompt": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/KeybindingsSpec"
+            }
+          ],
+          "description": "Jump to the previous user prompt in the transcript overlay."
+        },
         "scroll_down": {
           "allOf": [
             {
@@ -5258,6 +5468,14 @@
             }
           ],
           "description": "Scroll up by one row."
+        },
+        "toggle_output_block": {
+          "allOf": [
+            {
+              "$ref": "#/definitions/KeybindingsSpec"
+            }
+          ],
+          "description": "Toggle the focused output block in fullscreen mode."
         }
       },
       "type": "object"
@@ -5275,6 +5493,25 @@
           "description": "Anchor the pet to the physical bottom of the terminal screen.",
           "enum": [
             "screen-bottom"
+          ],
+          "type": "string"
+        }
+      ]
+    },
+    "TuiRenderMode": {
+      "description": "Selects how the primary TUI conversation surface is rendered.",
+      "oneOf": [
+        {
+          "description": "Render into the terminal's normal scrollback buffer.",
+          "enum": [
+            "inline"
+          ],
+          "type": "string"
+        },
+        {
+          "description": "Render the conversation in the terminal's alternate screen buffer.",
+          "enum": [
+            "fullscreen"
           ],
           "type": "string"
         }

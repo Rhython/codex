@@ -4,7 +4,15 @@
 //! picker entries, and the fast-switch keyboard shortcuts. Higher-level coordination, such as
 //! deciding which thread becomes active or when a thread closes, stays in [`crate::app::App`].
 
+use crate::history_cell::FullscreenOutputBlockMeta;
+use crate::history_cell::HistoryCell;
+use crate::history_cell::OutputBlockKey;
+use crate::history_cell::OutputBlockKind;
+use crate::history_cell::OutputBlockLifecycle;
 use crate::history_cell::PlainHistoryCell;
+use crate::history_cell::StructuredOutputHistoryCell;
+use crate::history_cell::TranscriptEntryId;
+use crate::history_cell::TranscriptFragmentKind;
 use crate::render::line_utils::prefix_lines;
 use crate::text_formatting::truncate_text;
 use codex_app_server_protocol::CollabAgentState;
@@ -204,10 +212,12 @@ pub(crate) fn tool_call_history_cell(
     item: &ThreadItem,
     cached_spawn_request: Option<&SpawnRequestSummary>,
     mut agent_metadata: impl FnMut(ThreadId) -> AgentMetadata,
-) -> Option<PlainHistoryCell> {
+) -> Option<StructuredOutputHistoryCell> {
     let ThreadItem::CollabAgentToolCall {
+        id,
         tool,
         status,
+        sender_thread_id,
         receiver_thread_ids,
         prompt,
         agents_states,
@@ -222,7 +232,7 @@ pub(crate) fn tool_call_history_cell(
         .and_then(|id| parse_thread_id(id));
     let prompt = prompt.as_deref().unwrap_or_default();
 
-    match tool {
+    let cell = match tool {
         // V2 uses SubAgentActivity for display; these variants are analytics-only.
         CollabAgentTool::SendMessage
         | CollabAgentTool::FollowupTask
@@ -279,6 +289,121 @@ pub(crate) fn tool_call_history_cell(
             }
             first_receiver
                 .map(|receiver_thread_id| close_end(receiver_thread_id, &mut agent_metadata))
+        }
+    }?;
+    let display_lines = cell.display_lines(u16::MAX);
+    let fullscreen_body_lines = display_lines.iter().skip(1).cloned().collect::<Vec<_>>();
+    let lifecycle = match status {
+        CollabAgentToolCallStatus::InProgress => OutputBlockLifecycle::Running,
+        CollabAgentToolCallStatus::Completed => OutputBlockLifecycle::Succeeded,
+        CollabAgentToolCallStatus::Failed | CollabAgentToolCallStatus::Interrupted => {
+            OutputBlockLifecycle::Failed { exit_code: None }
+        }
+    };
+    let count = receiver_thread_ids.len();
+    let summary = collab_tool_summary(tool, status, count);
+    let mut structured = StructuredOutputHistoryCell::new(
+        display_lines.clone(),
+        display_lines,
+        summary,
+        FullscreenOutputBlockMeta::new(
+            OutputBlockKey::new(OutputBlockKind::Collaboration, id.clone()),
+            lifecycle,
+            fullscreen_body_lines.len(),
+            /*permanently_omitted_lines*/ 0,
+            /*user_initiated*/ false,
+        ),
+    )
+    .with_fullscreen_body_lines(fullscreen_body_lines);
+    if let Some(thread_id) = parse_thread_id(sender_thread_id) {
+        let fragment = match status {
+            CollabAgentToolCallStatus::InProgress => TranscriptFragmentKind::LifecycleStart,
+            CollabAgentToolCallStatus::Completed
+            | CollabAgentToolCallStatus::Failed
+            | CollabAgentToolCallStatus::Interrupted => TranscriptFragmentKind::LifecycleCompletion,
+        };
+        structured = structured.with_transcript_entry_id(TranscriptEntryId::Persisted {
+            thread_id,
+            item_id: id.clone(),
+            fragment,
+        });
+    }
+    Some(structured)
+}
+
+fn collab_tool_summary(
+    tool: &CollabAgentTool,
+    status: &CollabAgentToolCallStatus,
+    receiver_count: usize,
+) -> String {
+    let agents = if receiver_count == 1 {
+        "agent"
+    } else {
+        "agents"
+    };
+    match (tool, status) {
+        (
+            CollabAgentTool::SendMessage
+            | CollabAgentTool::FollowupTask
+            | CollabAgentTool::InterruptAgent
+            | CollabAgentTool::ListAgents,
+            CollabAgentToolCallStatus::InProgress
+            | CollabAgentToolCallStatus::Completed
+            | CollabAgentToolCallStatus::Failed
+            | CollabAgentToolCallStatus::Interrupted,
+        ) => "Agent activity".to_string(),
+        (
+            CollabAgentTool::SpawnAgent
+            | CollabAgentTool::SendInput
+            | CollabAgentTool::ResumeAgent
+            | CollabAgentTool::Wait
+            | CollabAgentTool::CloseAgent,
+            CollabAgentToolCallStatus::Interrupted,
+        ) => "Agent operation interrupted".to_string(),
+        (CollabAgentTool::SpawnAgent, CollabAgentToolCallStatus::InProgress) => {
+            "Starting agent".to_string()
+        }
+        (CollabAgentTool::SpawnAgent, CollabAgentToolCallStatus::Completed) => {
+            "Started agent".to_string()
+        }
+        (CollabAgentTool::SpawnAgent, CollabAgentToolCallStatus::Failed) => {
+            "Failed to start agent".to_string()
+        }
+        (CollabAgentTool::SendInput, CollabAgentToolCallStatus::InProgress) => {
+            format!("Sending input to {receiver_count} {agents}")
+        }
+        (CollabAgentTool::SendInput, CollabAgentToolCallStatus::Completed) => {
+            format!("Sent input to {receiver_count} {agents}")
+        }
+        (CollabAgentTool::SendInput, CollabAgentToolCallStatus::Failed) => {
+            "Failed to send agent input".to_string()
+        }
+        (CollabAgentTool::ResumeAgent, CollabAgentToolCallStatus::InProgress) => {
+            "Resuming agent".to_string()
+        }
+        (CollabAgentTool::ResumeAgent, CollabAgentToolCallStatus::Completed) => {
+            "Resumed agent".to_string()
+        }
+        (CollabAgentTool::ResumeAgent, CollabAgentToolCallStatus::Failed) => {
+            "Failed to resume agent".to_string()
+        }
+        (CollabAgentTool::Wait, CollabAgentToolCallStatus::InProgress) => {
+            format!("Waiting for {receiver_count} {agents}")
+        }
+        (CollabAgentTool::Wait, CollabAgentToolCallStatus::Completed) => {
+            format!("Waited for {receiver_count} {agents}")
+        }
+        (CollabAgentTool::Wait, CollabAgentToolCallStatus::Failed) => {
+            "Agent wait failed".to_string()
+        }
+        (CollabAgentTool::CloseAgent, CollabAgentToolCallStatus::InProgress) => {
+            "Closing agent".to_string()
+        }
+        (CollabAgentTool::CloseAgent, CollabAgentToolCallStatus::Completed) => {
+            "Closed agent".to_string()
+        }
+        (CollabAgentTool::CloseAgent, CollabAgentToolCallStatus::Failed) => {
+            "Failed to close agent".to_string()
         }
     }
 }
@@ -832,7 +957,7 @@ mod tests {
 
         let snapshot = [spawn, send, waiting, finished, close]
             .iter()
-            .map(cell_to_text)
+            .map(|cell| cell_to_text(cell))
             .collect::<Vec<_>>()
             .join("\n\n");
         assert_snapshot!("collab_agent_transcript", snapshot);
@@ -979,7 +1104,7 @@ mod tests {
         }
     }
 
-    fn cell_to_text(cell: &PlainHistoryCell) -> String {
+    fn cell_to_text(cell: &dyn HistoryCell) -> String {
         cell.display_lines(/*width*/ 200)
             .iter()
             .map(line_to_text)

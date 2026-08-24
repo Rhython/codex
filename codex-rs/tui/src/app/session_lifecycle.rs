@@ -654,6 +654,7 @@ impl App {
             .input_state
             .or(self.agents_overview.input_states.remove(&thread_id));
 
+        self.stash_transcript_entry_ids_for_thread(previous_thread_id);
         self.active_thread_id = Some(thread_id);
         self.active_thread_rx = Some(receiver);
 
@@ -784,6 +785,9 @@ impl App {
         self.primary_session_configured = None;
         self.pending_primary_events.clear();
         self.pending_app_server_requests.clear();
+        self.pending_agent_thread_id = None;
+        self.transcript_entry_ids_by_thread.clear();
+        self.replay_transcript_entry_ids.clear();
         self.pending_startup_thread_start = false;
         self.pending_server_version_notice = None;
         self.chat_widget.set_pending_thread_approvals(Vec::new());

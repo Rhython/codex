@@ -191,6 +191,12 @@ impl ChatWidget {
                 })),
             );
         }
+        flex.push(/*flex*/ 0, self.fullscreen_bottom_renderable());
+        RenderableItem::Owned(Box::new(flex))
+    }
+
+    pub(crate) fn fullscreen_bottom_renderable(&self) -> RenderableItem<'_> {
+        let active_cell_right_reserve = self.ambient_pet_wrap_reserved_cols();
         let bottom = if self.external_writer_view && !self.bottom_pane.has_active_view() {
             RenderableItem::Owned(Box::new(ExternalWriterNotice {
                 transcript_hint: self.bottom_pane.transcript_shortcut_hint(),
@@ -199,13 +205,67 @@ impl ChatWidget {
             self.bottom_pane
                 .as_renderable_with_composer_right_reserve(active_cell_right_reserve)
         };
-        flex.push(
-            /*flex*/ 0,
-            bottom.inset(Insets::tlbr(
+        bottom.inset(Insets::tlbr(
                 /*top*/ 1, /*left*/ 0, /*bottom*/ 0, /*right*/ 0,
-            )),
+            ))
+    }
+
+    /// Returns the mutable-lifecycle cell currently rendered above the composer in fullscreen.
+    ///
+    /// The fullscreen transcript projector uses the same typed cell as inline rendering so output
+    /// block identity and disclosure survive the active-to-finalized transition.
+    pub(crate) fn fullscreen_active_cell(&self) -> Option<&dyn HistoryCell> {
+        self.transcript.active_cell.as_deref()
+    }
+
+    pub(crate) fn fullscreen_composer_hit_area(&self, bottom_area: Rect) -> Option<Rect> {
+        let content_area = Rect::new(
+            bottom_area.x,
+            bottom_area.y.saturating_add(1),
+            bottom_area.width,
+            bottom_area.height.saturating_sub(1),
         );
-        RenderableItem::Owned(Box::new(flex))
+        self.bottom_pane
+            .fullscreen_composer_area(content_area, self.ambient_pet_wrap_reserved_cols())
+    }
+
+    pub(crate) fn fullscreen_popup_rows(&self) -> Vec<crate::bottom_pane::FullscreenPopupRowHit> {
+        self.bottom_pane.fullscreen_popup_rows()
+    }
+
+    pub(crate) fn fullscreen_bottom_mouse_active(&self) -> bool {
+        self.bottom_pane.fullscreen_bottom_mouse_active()
+    }
+
+    pub(crate) fn activate_fullscreen_popup_item(&mut self, item_id: &str) -> bool {
+        let Some(input_result) = self.bottom_pane.activate_fullscreen_popup_item(item_id) else {
+            return false;
+        };
+        self.handle_composer_input_result(input_result, /*had_modal_or_popup*/ true);
+        true
+    }
+
+    pub(crate) fn scroll_fullscreen_popup(
+        &mut self,
+        direction: crate::bottom_pane::FullscreenPopupScrollDirection,
+    ) -> bool {
+        self.bottom_pane.scroll_fullscreen_popup(direction)
+    }
+
+    pub(crate) fn place_composer_cursor_from_fullscreen_position(
+        &mut self,
+        bottom_area: Rect,
+        position: ratatui::layout::Position,
+    ) -> bool {
+        let content_area = Rect::new(
+            bottom_area.x,
+            bottom_area.y.saturating_add(1),
+            bottom_area.width,
+            bottom_area.height.saturating_sub(1),
+        );
+        let right_reserve = self.ambient_pet_wrap_reserved_cols();
+        self.bottom_pane
+            .place_composer_cursor_from_fullscreen_position(content_area, right_reserve, position)
     }
 
     pub(crate) fn note_rendered_width(&self, width: u16) {

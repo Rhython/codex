@@ -54,6 +54,7 @@ use codex_config::types::ToolSuggestDiscoverable;
 use codex_config::types::TuiKeymap;
 use codex_config::types::TuiNotificationSettings;
 use codex_config::types::TuiPetAnchor;
+use codex_config::types::TuiScrollSpeed;
 use codex_config::types::UriBasedFileOpener;
 use codex_config::types::WindowsSandboxModeToml;
 use codex_core_plugins::PluginLoadOutcome;
@@ -104,6 +105,10 @@ use codex_protocol::config_types::SandboxMode;
 use codex_protocol::config_types::ServiceTier;
 use codex_protocol::config_types::ShellEnvironmentPolicy;
 use codex_protocol::config_types::TrustLevel;
+use codex_protocol::config_types::TuiFullscreenOutputBlocksMode;
+use codex_protocol::config_types::TuiFullscreenRepaintMode;
+use codex_protocol::config_types::TuiMouseMode;
+use codex_protocol::config_types::TuiRenderMode;
 use codex_protocol::config_types::Verbosity;
 use codex_protocol::config_types::WebSearchConfig;
 use codex_protocol::config_types::WebSearchMode;
@@ -778,6 +783,31 @@ pub struct Config {
     /// - `always`: Always use alternate screen.
     /// - `never`: Never use alternate screen (inline mode, preserves scrollback).
     pub tui_alternate_screen: AltScreenMode,
+
+    /// Controls how the primary TUI conversation surface is rendered.
+    pub tui_render_mode: TuiRenderMode,
+
+    /// Controls which mouse interactions fullscreen mode captures.
+    pub tui_mouse_mode: TuiMouseMode,
+
+    /// Controls whether fullscreen frames use incremental or complete terminal updates.
+    pub tui_fullscreen_repaint: TuiFullscreenRepaintMode,
+
+    /// Whether fullscreen transcript output follows new content by default.
+    pub tui_auto_scroll: bool,
+
+    /// Whether mouse selection is copied when the button is released.
+    pub tui_copy_on_select: bool,
+
+    /// Base number of transcript rows moved by one mouse wheel event.
+    pub tui_scroll_speed: f64,
+
+    /// Whether repeated mouse wheel events are accelerated.
+    pub tui_scroll_acceleration: bool,
+
+    /// Initial disclosure policy for fullscreen tool and activity output blocks.
+    pub tui_fullscreen_output_blocks: TuiFullscreenOutputBlocksMode,
+
     /// Ordered list of status line item identifiers for the TUI.
     ///
     /// When unset, the TUI defaults to: `model-with-reasoning` and `current-dir`.
@@ -4410,6 +4440,46 @@ impl Config {
                 .tui
                 .as_ref()
                 .map(|t| t.alternate_screen)
+                .unwrap_or_default(),
+            tui_render_mode: cfg
+                .tui
+                .as_ref()
+                .map(|t| t.render_mode)
+                .unwrap_or_default(),
+            tui_mouse_mode: cfg
+                .tui
+                .as_ref()
+                .map(|t| t.mouse_mode)
+                .unwrap_or_default(),
+            tui_fullscreen_repaint: cfg
+                .tui
+                .as_ref()
+                .map(|t| t.fullscreen_repaint)
+                .unwrap_or_default(),
+            tui_auto_scroll: cfg
+                .tui
+                .as_ref()
+                .map(|t| t.auto_scroll)
+                .unwrap_or(true),
+            tui_copy_on_select: cfg
+                .tui
+                .as_ref()
+                .map(|t| t.copy_on_select)
+                .unwrap_or(false),
+            tui_scroll_speed: cfg
+                .tui
+                .as_ref()
+                .map(|t| t.scroll_speed.get())
+                .unwrap_or_else(|| TuiScrollSpeed::default().get()),
+            tui_scroll_acceleration: cfg
+                .tui
+                .as_ref()
+                .map(|t| t.scroll_acceleration)
+                .unwrap_or(true),
+            tui_fullscreen_output_blocks: cfg
+                .tui
+                .as_ref()
+                .map(|t| t.fullscreen_output_blocks)
                 .unwrap_or_default(),
             tui_status_line: cfg.tui.as_ref().and_then(|t| t.status_line.clone()),
             tui_status_line_use_colors: cfg

@@ -505,6 +505,11 @@ impl ThreadEventStore {
             .has_pending_thread_approvals()
     }
 
+    pub(super) fn has_pending_thread_user_input(&self) -> bool {
+        self.pending_interactive_replay
+            .has_pending_thread_user_input()
+    }
+
     pub(super) fn side_parent_pending_status(&self) -> Option<SideParentStatus> {
         if self
             .pending_interactive_replay

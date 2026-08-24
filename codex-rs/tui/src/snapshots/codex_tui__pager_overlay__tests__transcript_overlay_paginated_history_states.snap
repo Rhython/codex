@@ -11,8 +11,8 @@ recent transcript
 ~
 ────────────────────────────────────────────────────────────────────────
  ↑/↓ to scroll   pgup/pgdn to page   home/end to jump
- q close   esc to edit prev
-
+ q to quit   esc to edit prev
+ {/} to prompt
 --- partial ---
 / T R A N S C R I P T / / / / / / /  partial history | PgUp for earlier
 recent transcript
@@ -22,8 +22,8 @@ recent transcript
 ~
 ────────────────────────────────────────────────────────────────────────
  ↑/↓ to scroll   pgup/pgdn to page   home/end to jump
- q close   esc to edit prev
-
+ q to quit   esc to edit prev
+ {/} to prompt
 --- failed ---
 / T R A N S C R I P T / / / / / / / history unavailable | PgUp to retry
 recent transcript
@@ -33,8 +33,8 @@ recent transcript
 ~
 ────────────────────────────────────────────────────────────────────────
  ↑/↓ to scroll   pgup/pgdn to page   home/end to jump
- q close   esc to edit prev
-
+ q to quit   esc to edit prev
+ {/} to prompt
 --- complete ---
 / T R A N S C R I P T / / / / / / / / / / / / / / / /  start of history
 recent transcript
@@ -44,4 +44,5 @@ recent transcript
 ~
 ───────────────────────────────────────────────────────────────── 100% ─
  ↑/↓ to scroll   pgup/pgdn to page   home/end to jump
- q close   esc to edit prev
+ q to quit   esc to edit prev
+ {/} to prompt

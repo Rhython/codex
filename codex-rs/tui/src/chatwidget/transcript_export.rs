@@ -4,6 +4,21 @@ use super::*;
 use crate::app_event::TranscriptExportDestination;
 
 impl ChatWidget {
+    pub(crate) fn copy_fullscreen_selection(&mut self, text: &str) {
+        match crate::clipboard_copy::copy_to_clipboard(text) {
+            Ok(lease) => {
+                self.clipboard_lease = lease;
+                self.add_info_message(
+                    "Copied selection to clipboard".to_string(),
+                    /*hint*/ None,
+                );
+            }
+            Err(err) => {
+                self.add_error_message(format!("Failed to copy selection: {err}"));
+            }
+        }
+    }
+
     pub(crate) fn copy_transcript_to_clipboard(&mut self, markdown: &str) {
         match crate::clipboard_copy::copy_to_clipboard(
             markdown,

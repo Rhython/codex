@@ -129,6 +129,7 @@ mod effort_status_line;
 mod experimental_features_view;
 mod file_search_popup;
 mod footer;
+mod fullscreen_mouse;
 mod list_selection_view;
 mod memories_settings_view;
 mod mentions_v2;
@@ -140,6 +141,9 @@ pub(crate) use footer::CollaborationModeIndicator;
 pub(crate) use footer::GoalStatusIndicator;
 #[cfg(test)]
 pub(crate) use footer::goal_status_indicator_line;
+pub(crate) use fullscreen_mouse::FullscreenPopupItemId;
+pub(crate) use fullscreen_mouse::FullscreenPopupRowHit;
+pub(crate) use fullscreen_mouse::FullscreenPopupScrollDirection;
 pub(crate) use list_selection_view::ColumnWidthMode;
 pub(crate) use list_selection_view::ListSelectionView;
 pub(crate) use list_selection_view::OnSelectionChangedCallback;
@@ -2084,6 +2088,91 @@ impl BottomPane {
             flex2.push(/*flex*/ 0, composer);
             RenderableItem::Owned(Box::new(flex2))
         }
+    }
+
+    pub(crate) fn fullscreen_composer_area(
+        &self,
+        area: Rect,
+        composer_right_reserve: u16,
+    ) -> Option<Rect> {
+        if self.active_view().is_some() || area.is_empty() {
+            return None;
+        }
+        let composer_height = self
+            .composer
+            .desired_height_with_textarea_right_reserve(area.width, composer_right_reserve)
+            .min(area.height);
+        Some(Rect::new(
+            area.x,
+            area.bottom().saturating_sub(composer_height),
+            area.width,
+            composer_height,
+        ))
+    }
+
+    pub(crate) fn fullscreen_popup_rows(&self) -> Vec<FullscreenPopupRowHit> {
+        if let Some(view) = self.active_view() {
+            return view.fullscreen_popup_rows();
+        }
+        self.composer.fullscreen_popup_rows()
+    }
+
+    pub(crate) fn fullscreen_bottom_mouse_active(&self) -> bool {
+        if self.active_view().is_some() {
+            !self.fullscreen_popup_rows().is_empty()
+        } else {
+            self.composer.popup_active()
+        }
+    }
+
+    pub(crate) fn activate_fullscreen_popup_item(&mut self, item_id: &str) -> Option<InputResult> {
+        if let Some(view) = self.view_stack.last_mut() {
+            if !view.activate_fullscreen_popup_item(item_id) {
+                return None;
+            }
+            let completion = view.completion();
+            let view_complete = view.is_complete();
+            if view_complete {
+                self.pop_active_view_with_completion(completion);
+            }
+            self.request_redraw();
+            return Some(InputResult::None);
+        }
+        let result = self.composer.activate_fullscreen_popup_item(item_id)?;
+        self.request_redraw();
+        Some(result)
+    }
+
+    pub(crate) fn scroll_fullscreen_popup(
+        &mut self,
+        direction: FullscreenPopupScrollDirection,
+    ) -> bool {
+        if let Some(view) = self.view_stack.last_mut() {
+            if !view.scroll_fullscreen_popup(direction) {
+                return false;
+            }
+        } else if !self.composer.scroll_fullscreen_popup(direction) {
+            return false;
+        }
+        self.request_redraw();
+        true
+    }
+
+    pub(crate) fn place_composer_cursor_from_fullscreen_position(
+        &mut self,
+        area: Rect,
+        composer_right_reserve: u16,
+        position: ratatui::layout::Position,
+    ) -> bool {
+        let Some(composer_area) = self.fullscreen_composer_area(area, composer_right_reserve)
+        else {
+            return false;
+        };
+        self.composer.place_cursor_from_fullscreen_position(
+            composer_area,
+            composer_right_reserve,
+            position,
+        )
     }
 
     pub(crate) fn set_status_line(&mut self, status_line: Option<Line<'static>>) {

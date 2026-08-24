@@ -105,7 +105,9 @@ const RAW_TOOL_OUTPUT_WIDTH: usize = 10_000;
 mod approvals;
 mod base;
 mod exec;
+mod fullscreen_output;
 mod hook_cell;
+mod hook_fullscreen;
 mod markdown_render_cache;
 mod mcp;
 mod messages;
@@ -122,6 +124,7 @@ mod startup_warnings;
 pub(crate) use approvals::*;
 pub(crate) use base::*;
 pub(crate) use exec::*;
+pub(crate) use fullscreen_output::*;
 pub(crate) use hook_cell::HookCell;
 pub(crate) use hook_cell::new_active_hook_cell;
 pub(crate) use hook_cell::new_completed_hook_cell;
@@ -190,6 +193,18 @@ pub(crate) trait HistoryCell: std::fmt::Debug + Send + Sync + Any {
 
     /// Returns copy-friendly plain logical lines for raw scrollback mode.
     fn raw_lines(&self) -> Vec<Line<'static>>;
+
+    /// Returns a structured, fullscreen-only output-block projection when the cell supports one.
+    ///
+    /// Inline display, transcript review, and export intentionally do not call this contract.
+    fn fullscreen_output_block(&self) -> Option<&dyn FullscreenOutputBlock> {
+        None
+    }
+
+    /// Returns the stable semantic identity of this source entry when one is available.
+    fn transcript_entry_id(&self) -> Option<&TranscriptEntryId> {
+        None
+    }
 
     /// Returns rich visible lines plus terminal hyperlink metadata.
     fn display_hyperlink_lines(&self, width: u16) -> Vec<HyperlinkLine> {

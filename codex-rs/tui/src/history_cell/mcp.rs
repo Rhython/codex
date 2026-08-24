@@ -4,6 +4,8 @@ use super::*;
 
 use codex_protocol::mcp::is_node_repl_backed_server;
 
+#[path = "mcp_fullscreen.rs"]
+mod fullscreen;
 #[path = "mcp_result.rs"]
 mod result;
 
@@ -50,6 +52,8 @@ pub(crate) struct McpToolCallCell {
     start_time: Instant,
     duration: Option<Duration>,
     result: Option<Result<McpToolResult, String>>,
+    fullscreen_body_line_count: usize,
+    fullscreen_detail_line_counts: Vec<usize>,
     animations_enabled: bool,
 }
 
@@ -92,6 +96,9 @@ impl McpToolCallCell {
             start_time: Instant::now(),
             duration: None,
             result: None,
+            // The invocation is always the first expanded body line.
+            fullscreen_body_line_count: 1,
+            fullscreen_detail_line_counts: Vec::new(),
             animations_enabled,
         }
     }
@@ -113,6 +120,7 @@ impl McpToolCallCell {
             .map(|_| Box::new(McpImageOutputCell) as Box<dyn HistoryCell>);
         self.duration = Some(duration);
         self.result = Some(result);
+        self.refresh_fullscreen_body_metadata();
         image_cell
     }
 
@@ -128,6 +136,7 @@ impl McpToolCallCell {
         let elapsed = self.start_time.elapsed();
         self.duration = Some(elapsed);
         self.result = Some(Err("interrupted".to_string()));
+        self.refresh_fullscreen_body_metadata();
     }
 
     pub(crate) fn freeze_snapshot(&mut self) {
@@ -329,6 +338,10 @@ impl HistoryCell for McpToolCallCell {
             return None;
         }
         Some((self.start_time.elapsed().as_millis() / 50) as u64)
+    }
+
+    fn fullscreen_output_block(&self) -> Option<&dyn FullscreenOutputBlock> {
+        Some(self)
     }
 }
 
