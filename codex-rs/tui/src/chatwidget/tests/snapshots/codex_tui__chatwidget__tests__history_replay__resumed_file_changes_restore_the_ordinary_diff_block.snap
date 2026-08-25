@@ -1,0 +1,7 @@
+---
+source: tui/src/chatwidget/tests/history_replay.rs
+assertion_line: 1455
+expression: rendered
+---
+• Added src/lib.rs (+1 -0)
+    1 +pub fn added() {}

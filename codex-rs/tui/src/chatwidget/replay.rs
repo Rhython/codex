@@ -361,6 +361,9 @@ impl ChatWidget {
                 ..
             } if from_replay => self.handle_command_execution_completed_now(item),
             item @ ThreadItem::CommandExecution { .. } => self.on_command_execution_completed(item),
+            ThreadItem::FileChange { changes, .. } if from_replay => {
+                self.on_patch_apply_begin(file_update_changes_to_display(changes));
+            }
             ThreadItem::FileChange {
                 status: codex_app_server_protocol::PatchApplyStatus::InProgress,
                 ..

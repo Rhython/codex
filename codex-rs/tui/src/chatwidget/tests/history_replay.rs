@@ -1567,6 +1567,68 @@ async fn replayed_in_progress_turn_marks_task_running() {
 }
 
 #[tokio::test]
+async fn resumed_file_changes_restore_the_ordinary_diff_block() {
+    let (mut chat, mut rx, _ops) = make_chatwidget_manual(/*model_override*/ None).await;
+    let turn = AppServerTurn {
+        items: vec![AppServerThreadItem::FileChange {
+            id: "patch-1".to_string(),
+            changes: vec![FileUpdateChange {
+                path: "src/lib.rs".to_string(),
+                kind: PatchChangeKind::Add,
+                diff: "pub fn added() {}\n".to_string(),
+            }],
+            status: AppServerPatchApplyStatus::Completed,
+        }],
+        ..app_server_turn(
+            "turn-1",
+            AppServerTurnStatus::Completed,
+            /*duration_ms*/ None,
+            /*error*/ None,
+        )
+    };
+
+    chat.replay_thread_turns(vec![turn], ReplayKind::ResumeInitialMessages);
+
+    let rendered = drain_insert_history(&mut rx)
+        .into_iter()
+        .map(|lines| lines_to_single_string(&lines))
+        .collect::<String>();
+    insta::assert_snapshot!(
+        "resumed_file_changes_restore_the_ordinary_diff_block",
+        rendered
+    );
+}
+
+#[test]
+fn paginated_file_changes_restore_the_ordinary_diff_block() {
+    let cwd = test_path_buf("/home/user/project").abs();
+    let cells = crate::thread_transcript::thread_items_to_transcript_cells(
+        /*thread_id*/ None,
+        &cwd,
+        vec![AppServerThreadItem::FileChange {
+            id: "patch-1".to_string(),
+            changes: vec![FileUpdateChange {
+                path: "src/lib.rs".to_string(),
+                kind: PatchChangeKind::Add,
+                diff: "pub fn added() {}\n".to_string(),
+            }],
+            status: AppServerPatchApplyStatus::Completed,
+        }],
+        crate::thread_transcript::RawReasoningVisibility::Hidden,
+        /*config*/ None,
+    );
+
+    let rendered = cells
+        .iter()
+        .flat_map(|cell| cell.display_lines(/*width*/ 80))
+        .collect::<Vec<_>>();
+    assert_eq!(
+        lines_to_single_string(&rendered),
+        "• Added src/lib.rs (+1 -0)\n    1 +pub fn added() {}\n"
+    );
+}
+
+#[tokio::test]
 async fn replayed_in_progress_turn_preserves_server_elapsed_time() {
     let (mut chat, _rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
     let now = SystemTime::now()
