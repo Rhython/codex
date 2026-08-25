@@ -103,6 +103,19 @@ impl HistoryCell for FinalMessageSeparator {
             .map(|label| vec![Line::from(label)])
             .unwrap_or_default()
     }
+
+    fn fullscreen_turn_divider_kind(&self) -> Option<TurnDividerKind> {
+        let labeled = self.elapsed_seconds.is_some_and(|seconds| seconds > 60)
+            || self
+                .runtime_metrics
+                .and_then(runtime_metrics_label)
+                .is_some();
+        Some(if labeled {
+            TurnDividerKind::Labeled
+        } else {
+            TurnDividerKind::Plain
+        })
+    }
 }
 
 #[cfg(test)]

@@ -24,6 +24,7 @@ use crate::history_cell::OutputBlockDisclosure;
 use crate::history_cell::OutputBlockId;
 use crate::history_cell::OutputBlockKey;
 use crate::history_cell::TranscriptEntryId;
+use crate::history_cell::TurnDividerKind;
 
 const RUNNING_PREVIEW_LINES: usize = 2;
 const ERROR_PREVIEW_LINES: usize = 3;
@@ -33,6 +34,16 @@ pub(super) struct ProjectedOutputBlock {
     pub(super) id: OutputBlockId,
     pub(super) meta: FullscreenOutputBlockMeta,
     pub(super) header_row: usize,
+    pub(super) end_row: usize,
+    pub(super) expanded: bool,
+}
+
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub(super) struct ProjectedUserPrompt {
+    pub(super) id: TranscriptEntryId,
+    pub(super) start_row: usize,
+    pub(super) end_row: usize,
+    pub(super) label: String,
 }
 
 #[derive(Debug)]
@@ -40,6 +51,7 @@ pub(super) struct FullscreenTranscriptLayout {
     items: Vec<ProjectedItem>,
     pub(super) layout: Arc<FullscreenLayoutIndex>,
     pub(super) output_blocks: Vec<ProjectedOutputBlock>,
+    pub(super) user_prompts: Vec<ProjectedUserPrompt>,
     pub(super) ordered_output_keys: Vec<OutputBlockKey>,
     pub(super) total_rows: usize,
     width: u16,
@@ -85,6 +97,7 @@ struct ProjectedItem {
     is_output_block: bool,
     stream_continuation: bool,
     output: Option<(OutputBlockId, FullscreenOutputBlockMeta)>,
+    user_prompt: Option<(TranscriptEntryId, String)>,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -113,6 +126,14 @@ pub(super) fn project_fullscreen_transcript<'a>(
         } else {
             ProjectedSourceIndex::Transcript(source_index)
         };
+        if render_mode == HistoryRenderMode::Rich
+            && matches!(
+                cell.fullscreen_turn_divider_kind(),
+                Some(TurnDividerKind::Plain)
+            )
+        {
+            continue;
+        }
         if render_mode == HistoryRenderMode::Rich
             && let (Some(thread_id), Some(output)) = (thread_id, cell.fullscreen_output_block())
         {
@@ -156,6 +177,7 @@ pub(super) fn project_fullscreen_transcript<'a>(
                 is_output_block: true,
                 stream_continuation: false,
                 output: Some((id.clone(), meta)),
+                user_prompt: None,
             };
             if let Some(position) = output_positions.get(&id).copied() {
                 items[position] = item;
@@ -186,6 +208,13 @@ pub(super) fn project_fullscreen_transcript<'a>(
             continue;
         }
         let id = FullscreenItemId::Entry(entry_id);
+        let user_prompt = (!is_active)
+            .then(|| cell.fullscreen_user_prompt_label())
+            .flatten()
+            .map(|label| match &id {
+                FullscreenItemId::Entry(id) => (id.clone(), label),
+                FullscreenItemId::OutputBlock(_) => unreachable!(),
+            });
         items.push(ProjectedItem {
             id,
             source: ProjectedSource::Cell(source),
@@ -194,11 +223,13 @@ pub(super) fn project_fullscreen_transcript<'a>(
             is_output_block: false,
             stream_continuation: cell.is_stream_continuation(),
             output: None,
+            user_prompt,
         });
     }
 
     let mut layout_items = Vec::with_capacity(items.len());
     let mut output_blocks = Vec::new();
+    let mut user_prompts = Vec::new();
     let mut ordered_output_keys = Vec::new();
     let mut total_rows = 0usize;
     let mut previous_was_output = false;
@@ -221,6 +252,21 @@ pub(super) fn project_fullscreen_transcript<'a>(
                 id: id.clone(),
                 meta: meta.clone(),
                 header_row,
+                end_row: total_rows,
+                expanded: item.content_height > 1
+                    && matches!(
+                        &item.source,
+                        ProjectedSource::Output { presentation, .. }
+                            if presentation.is_expanded()
+                    ),
+            });
+        }
+        if let Some((id, label)) = &item.user_prompt {
+            user_prompts.push(ProjectedUserPrompt {
+                id: id.clone(),
+                start_row: header_row,
+                end_row: total_rows,
+                label: label.clone(),
             });
         }
         previous_was_output = item.is_output_block;
@@ -231,6 +277,7 @@ pub(super) fn project_fullscreen_transcript<'a>(
             items,
             layout: Arc::new(FullscreenLayoutIndex::new(width, layout_items)),
             output_blocks,
+            user_prompts,
             ordered_output_keys,
             total_rows,
             width,
@@ -255,6 +302,13 @@ impl<'a> FullscreenTranscriptProjection<'a> {
 
     pub(super) fn layout_data(&self) -> Arc<FullscreenTranscriptLayout> {
         Arc::clone(&self.data)
+    }
+
+    pub(super) fn sticky_prompt(&self, scroll_top: usize) -> Option<&ProjectedUserPrompt> {
+        self.user_prompts
+            .iter()
+            .rev()
+            .find(|prompt| prompt.end_row <= scroll_top)
     }
 }
 

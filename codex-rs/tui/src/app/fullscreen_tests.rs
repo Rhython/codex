@@ -124,6 +124,119 @@ async fn fullscreen_folded_output_and_agent_strip_snapshot() {
 }
 
 #[tokio::test]
+async fn pinned_transcript_shows_sticky_prompt_and_bottom_action_snapshot() {
+    let mut app = super::super::test_support::make_test_app().await;
+    app.config.tui_render_mode = codex_protocol::config_types::TuiRenderMode::Fullscreen;
+    let thread_id = ThreadId::new();
+    app.primary_thread_id = Some(thread_id);
+    app.active_thread_id = Some(thread_id);
+    app.transcript_cells = vec![
+        Arc::new(history_cell::UserHistoryCell {
+            message: "Inspect\n  the fullscreen renderer".to_string(),
+            text_elements: Vec::new(),
+            local_image_paths: Vec::new(),
+            remote_image_urls: Vec::new(),
+        }),
+        Arc::new(history_cell::PlainHistoryCell::new(
+            (0..30)
+                .map(|index| Line::from(format!("work row {index}")))
+                .collect(),
+        )),
+    ];
+    let area = Rect::new(
+        /*x*/ 0, /*y*/ 0, /*width*/ 52, /*height*/ 14,
+    );
+    let mut initial_buffer = Buffer::empty(area);
+    let mut initial_hits = MouseHitMap::new(/*frame_id*/ 1, area.as_size());
+    app.render_fullscreen_chat_content(area, &mut initial_buffer, &mut initial_hits);
+    assert!(
+        app.fullscreen
+            .viewports
+            .scroll_up(Some(thread_id), /*rows*/ 4)
+    );
+
+    let mut buffer = Buffer::empty(area);
+    let mut hit_map = MouseHitMap::new(/*frame_id*/ 2, area.as_size());
+    app.render_fullscreen_chat_content(area, &mut buffer, &mut hit_map);
+    let rendered = fullscreen_buffer_text(&buffer, area);
+
+    insta::assert_snapshot!("fullscreen_pinned_chrome", rendered);
+    assert!(rendered.contains("› Inspect the fullscreen renderer"));
+    assert!(rendered.contains("Jump to bottom"));
+    assert!(
+        hit_map
+            .regions()
+            .iter()
+            .any(|region| { region.action.as_ref() == Some(&MouseAction::FollowTranscriptBottom) })
+    );
+}
+
+#[tokio::test]
+async fn expanded_output_surface_remains_clickable_without_its_header() {
+    let mut app = super::super::test_support::make_test_app().await;
+    app.config.tui_render_mode = codex_protocol::config_types::TuiRenderMode::Fullscreen;
+    let thread_id = ThreadId::new();
+    app.primary_thread_id = Some(thread_id);
+    app.active_thread_id = Some(thread_id);
+    app.fullscreen
+        .output_blocks
+        .set_global_mode(thread_id, GlobalFoldMode::Expanded);
+    app.transcript_cells = vec![Arc::new(
+        crate::history_cell::StructuredOutputHistoryCell::new(
+            vec![Line::from("legacy output")],
+            (0..20)
+                .map(|index| Line::from(format!("build output {index}")))
+                .collect(),
+            "Ran build",
+            crate::history_cell::FullscreenOutputBlockMeta::new(
+                crate::history_cell::OutputBlockKey::new(
+                    crate::history_cell::OutputBlockKind::Exec,
+                    "expanded-call",
+                ),
+                crate::history_cell::OutputBlockLifecycle::Succeeded,
+                /*available_body_lines*/ 20,
+                /*permanently_omitted_lines*/ 0,
+                /*user_initiated*/ false,
+            ),
+        ),
+    )];
+    let area = Rect::new(
+        /*x*/ 0, /*y*/ 0, /*width*/ 52, /*height*/ 12,
+    );
+    let mut buffer = Buffer::empty(area);
+    let mut hit_map = MouseHitMap::new(/*frame_id*/ 1, area.as_size());
+    app.render_fullscreen_chat_content(area, &mut buffer, &mut hit_map);
+    let rendered = fullscreen_buffer_text(&buffer, area);
+    let surface = hit_map
+        .regions()
+        .iter()
+        .find(|region| matches!(region.action, Some(MouseAction::ToggleOutputBlock(_))))
+        .expect("expanded output surface");
+
+    insta::assert_snapshot!("fullscreen_expanded_output_surface", rendered);
+    assert!(surface.rect.height > 1);
+    assert_ne!(
+        buffer[(surface.rect.right().saturating_sub(1), surface.rect.y)].style(),
+        ratatui::style::Style::default()
+    );
+}
+
+fn fullscreen_buffer_text(buffer: &Buffer, area: Rect) -> String {
+    buffer
+        .content()
+        .chunks(usize::from(area.width))
+        .map(|row| {
+            row.iter()
+                .map(ratatui::buffer::Cell::symbol)
+                .collect::<String>()
+                .trim_end()
+                .to_string()
+        })
+        .collect::<Vec<_>>()
+        .join("\n")
+}
+
+#[tokio::test]
 async fn stable_fullscreen_transcript_reuses_layout_until_history_changes() {
     let mut app = super::super::test_support::make_test_app().await;
     app.config.tui_render_mode = codex_protocol::config_types::TuiRenderMode::Fullscreen;

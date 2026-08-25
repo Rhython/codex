@@ -1,0 +1,16 @@
+---
+source: tui/src/app/fullscreen_tests.rs
+expression: rendered
+---
+build output 13                                    │
+build output 14                                    │
+build output 15                                    │
+build output 16                                    │
+build output 17                                    █
+build output 18                                    █
+build output 19                                    █
+
+
+› Ask Codex to do anything
+
+  gpt-5.6-sol default · C:\tmp\project

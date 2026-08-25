@@ -1,0 +1,18 @@
+---
+source: tui/src/app/fullscreen_tests.rs
+expression: rendered
+---
+› Inspect the fullscreen renderer
+work row 18                                        │
+work row 19                                        │
+work row 20                                        │
+work row 21                                        │
+work row 22                                        │
+work row 23                                        █
+work row 24                                        █
+           Jump to bottom  ctrl + end ↓
+
+
+› Ask Codex to do anything
+
+  gpt-5.6-sol default · C:\tmp\project

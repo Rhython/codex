@@ -51,6 +51,14 @@ pub fn proposed_plan_style() -> Style {
     proposed_plan_style_for(default_bg())
 }
 
+/// Returns the muted surface style used by fullscreen transcript chrome and expanded output.
+pub(crate) fn fullscreen_muted_surface_style() -> Style {
+    match default_bg() {
+        Some(bg) => Style::default().bg(user_message_bg(bg)),
+        None => Style::default().dim(),
+    }
+}
+
 /// Returns a low-contrast rule style for separators within markdown tables.
 pub(crate) fn table_separator_style() -> Style {
     table_separator_style_for(default_fg(), default_bg(), stdout_color_level())

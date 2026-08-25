@@ -2,12 +2,14 @@ use super::*;
 use crate::app::fullscreen_output_blocks::BlockFocusDirection;
 use crate::app::fullscreen_output_blocks::GlobalFoldMode;
 use crate::diff_model::FileChange;
+use crate::history_cell::FinalMessageSeparator;
 use crate::history_cell::FullscreenOutputBlockMeta;
 use crate::history_cell::OutputBlockKey;
 use crate::history_cell::OutputBlockKind;
 use crate::history_cell::OutputBlockLifecycle;
 use crate::history_cell::PlainHistoryCell;
 use crate::history_cell::StructuredOutputHistoryCell;
+use crate::history_cell::UserHistoryCell;
 use crate::history_cell::new_patch_completion_event;
 use crate::history_cell::new_patch_event_with_id;
 use pretty_assertions::assert_eq;
@@ -374,4 +376,80 @@ fn focused_output_header_has_visible_keyboard_focus() {
     let lines = projected.visible_lines(/*scroll_top*/ 0, projected.total_rows);
 
     assert!(lines[0].style.add_modifier.contains(Modifier::REVERSED));
+}
+
+#[test]
+fn rich_projection_hides_plain_dividers_and_keeps_labeled_dividers() {
+    let thread_id = ThreadId::new();
+    let mut state = FullscreenOutputBlocksState::new(GlobalFoldMode::Auto);
+    let cells: Vec<Arc<dyn HistoryCell>> = vec![
+        Arc::new(PlainHistoryCell::new(vec![Line::from("before")])),
+        Arc::new(FinalMessageSeparator::new(
+            /*elapsed_seconds*/ None, /*runtime_metrics*/ None,
+        )),
+        Arc::new(PlainHistoryCell::new(vec![Line::from("after")])),
+        Arc::new(FinalMessageSeparator::new(
+            Some(61),
+            /*runtime_metrics*/ None,
+        )),
+    ];
+
+    let projected = project_fullscreen_transcript(
+        &cells,
+        &[],
+        /*active_cell*/ None,
+        /*active_entry_id*/ None,
+        Some(thread_id),
+        /*width*/ 80,
+        HistoryRenderMode::Rich,
+        &mut state,
+        |cell, _, _| cell.display_lines(/*width*/ 80).len(),
+    );
+    let text = projected
+        .visible_lines(/*scroll_top*/ 0, projected.total_rows)
+        .into_iter()
+        .flat_map(|line| line.spans)
+        .map(|span| span.content.into_owned())
+        .collect::<String>();
+
+    assert!(!text.contains(&"─".repeat(80)));
+    assert!(text.contains("Worked for 1m 01s"));
+}
+
+#[test]
+fn projection_caches_bounded_user_prompt_descriptors() {
+    let thread_id = ThreadId::new();
+    let mut state = FullscreenOutputBlocksState::new(GlobalFoldMode::Auto);
+    let cells: Vec<Arc<dyn HistoryCell>> = vec![
+        Arc::new(UserHistoryCell {
+            message: "  inspect\n\tthis renderer  ".to_string(),
+            text_elements: Vec::new(),
+            local_image_paths: Vec::new(),
+            remote_image_urls: Vec::new(),
+        }),
+        Arc::new(PlainHistoryCell::new(vec![Line::from("work"); 20])),
+    ];
+
+    let projected = project_fullscreen_transcript(
+        &cells,
+        &[],
+        /*active_cell*/ None,
+        /*active_entry_id*/ None,
+        Some(thread_id),
+        /*width*/ 80,
+        HistoryRenderMode::Rich,
+        &mut state,
+        |cell, _, _| cell.display_lines(/*width*/ 80).len(),
+    );
+    let prompt = projected
+        .user_prompts
+        .first()
+        .expect("user prompt descriptor");
+
+    assert_eq!(prompt.label, "inspect this renderer");
+    assert_eq!(projected.sticky_prompt(prompt.end_row), Some(prompt));
+    assert_eq!(
+        projected.sticky_prompt(prompt.end_row.saturating_sub(1)),
+        None
+    );
 }

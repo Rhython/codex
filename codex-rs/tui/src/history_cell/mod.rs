@@ -148,6 +148,13 @@ pub(crate) enum HistoryRenderMode {
     Raw,
 }
 
+/// Semantic classification for turn dividers in fullscreen transcript projections.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum TurnDividerKind {
+    Plain,
+    Labeled,
+}
+
 pub(crate) fn raw_lines_from_source(source: &str) -> Vec<Line<'static>> {
     if source.is_empty() {
         return Vec::new();
@@ -198,6 +205,16 @@ pub(crate) trait HistoryCell: std::fmt::Debug + Send + Sync + Any {
     ///
     /// Inline display, transcript review, and export intentionally do not call this contract.
     fn fullscreen_output_block(&self) -> Option<&dyn FullscreenOutputBlock> {
+        None
+    }
+
+    /// Returns a bounded, single-line label for committed user prompts in fullscreen chrome.
+    fn fullscreen_user_prompt_label(&self) -> Option<String> {
+        None
+    }
+
+    /// Classifies fullscreen turn dividers without inspecting their rendered glyphs.
+    fn fullscreen_turn_divider_kind(&self) -> Option<TurnDividerKind> {
         None
     }
 
