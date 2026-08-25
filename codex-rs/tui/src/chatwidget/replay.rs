@@ -54,7 +54,7 @@ impl ChatWidget {
                 self.warning_display_state.startup_complete = true;
                 self.turn_lifecycle.last_turn_id = Some(turn_id.clone());
                 self.last_non_retry_error = None;
-                self.on_task_started();
+                self.on_task_started_at(started_at);
             }
             for item in items {
                 if hidden_nested_review_turn && matches!(item, ThreadItem::UserMessage { .. }) {

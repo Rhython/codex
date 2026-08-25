@@ -71,6 +71,18 @@ fn completed_exec_metadata_and_summary_are_structured() {
 }
 
 #[test]
+fn running_exec_uses_whole_seconds_but_completed_exec_keeps_precise_duration() {
+    assert_eq!(format_running_duration(Duration::from_millis(1_456)), "1s");
+
+    let mut cell = completed_cell("call", "done", /*exit_code*/ 0);
+    cell.calls[0].duration = Some(Duration::from_millis(1_456));
+    assert_eq!(
+        line_text(&cell.header(/*width*/ 80, OutputBlockDisclosure::Collapsed)),
+        "● ▸ Ran 1 command · 1 line · 1.46s"
+    );
+}
+
+#[test]
 fn ranged_body_concatenates_to_the_full_available_projection() {
     let cell = completed_cell("call", "one\ntwo\nthree\nfour", /*exit_code*/ 0);
     let line_count = cell.meta().available_body_lines;

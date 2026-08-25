@@ -100,10 +100,12 @@ impl App {
     }
 
     pub(super) fn ensure_transcript_entry_ids(&mut self) {
+        let mut layout_changed = self.transcript_entry_ids.len() != self.transcript_cells.len();
         self.transcript_entry_ids
             .truncate(self.transcript_cells.len());
         let known = self.transcript_entry_ids.len();
         let missing = self.transcript_cells[known..].to_vec();
+        layout_changed |= !missing.is_empty();
         for cell in missing {
             let entry_id = self.allocate_transcript_entry_id(cell.as_ref());
             self.transcript_entry_ids.push(entry_id);
@@ -116,7 +118,11 @@ impl App {
                     .height_cache
                     .remove(&self.transcript_entry_ids[index]);
                 self.transcript_entry_ids[index] = persisted.clone();
+                layout_changed = true;
             }
+        }
+        if layout_changed {
+            self.fullscreen.invalidate_transcript_layout();
         }
     }
 
@@ -124,6 +130,7 @@ impl App {
         let entry_id = self.allocate_transcript_entry_id(cell.as_ref());
         self.transcript_cells.push(cell);
         self.transcript_entry_ids.push(entry_id);
+        self.fullscreen.invalidate_transcript_layout();
     }
 
     pub(super) fn insert_transcript_cells(
@@ -139,13 +146,16 @@ impl App {
             .collect::<Vec<_>>();
         self.transcript_cells.splice(index..index, cells);
         self.transcript_entry_ids.splice(index..index, entry_ids);
+        self.fullscreen.invalidate_transcript_layout();
     }
 
     pub(super) fn remove_transcript_cell(&mut self, index: usize) -> Arc<dyn HistoryCell> {
         self.ensure_transcript_entry_ids();
         let entry_id = self.transcript_entry_ids.remove(index);
         self.fullscreen.height_cache.remove(&entry_id);
-        self.transcript_cells.remove(index)
+        let cell = self.transcript_cells.remove(index);
+        self.fullscreen.invalidate_transcript_layout();
+        cell
     }
 
     pub(super) fn consolidate_transcript_cells(
@@ -166,12 +176,14 @@ impl App {
             .splice(start..end, std::iter::once(cell));
         self.transcript_entry_ids
             .splice(start..end, std::iter::once(entry_id));
+        self.fullscreen.invalidate_transcript_layout();
     }
 
     pub(super) fn clear_transcript_cells(&mut self) {
         self.transcript_cells.clear();
         self.transcript_entry_ids.clear();
         self.active_transcript_entry = None;
+        self.fullscreen.invalidate_transcript_layout();
     }
 }
 

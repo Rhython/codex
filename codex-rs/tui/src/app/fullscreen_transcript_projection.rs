@@ -5,6 +5,8 @@
 //! for items intersecting the visible viewport.
 
 use std::collections::HashMap;
+use std::ops::Deref;
+use std::sync::Arc;
 
 use codex_protocol::ThreadId;
 use ratatui::style::Stylize;
@@ -15,7 +17,6 @@ use super::fullscreen_output_blocks::ResolvedBlockPresentation;
 use super::fullscreen_viewport::FullscreenItemId;
 use super::fullscreen_viewport::FullscreenLayoutIndex;
 use super::fullscreen_viewport::FullscreenLayoutItem;
-use crate::history_cell::FullscreenOutputBlock;
 use crate::history_cell::FullscreenOutputBlockMeta;
 use crate::history_cell::HistoryCell;
 use crate::history_cell::HistoryRenderMode;
@@ -34,9 +35,10 @@ pub(super) struct ProjectedOutputBlock {
     pub(super) header_row: usize,
 }
 
-pub(super) struct FullscreenTranscriptProjection<'a> {
-    items: Vec<ProjectedItem<'a>>,
-    pub(super) layout: FullscreenLayoutIndex,
+#[derive(Debug)]
+pub(super) struct FullscreenTranscriptLayout {
+    items: Vec<ProjectedItem>,
+    pub(super) layout: Arc<FullscreenLayoutIndex>,
     pub(super) output_blocks: Vec<ProjectedOutputBlock>,
     pub(super) ordered_output_keys: Vec<OutputBlockKey>,
     pub(super) total_rows: usize,
@@ -44,18 +46,40 @@ pub(super) struct FullscreenTranscriptProjection<'a> {
     render_mode: HistoryRenderMode,
 }
 
-enum ProjectedSource<'a> {
-    Cell(&'a dyn HistoryCell),
+pub(super) struct FullscreenTranscriptProjection<'a> {
+    data: Arc<FullscreenTranscriptLayout>,
+    cells: &'a [Arc<dyn HistoryCell>],
+    active_cell: Option<&'a dyn HistoryCell>,
+}
+
+impl Deref for FullscreenTranscriptProjection<'_> {
+    type Target = FullscreenTranscriptLayout;
+
+    fn deref(&self) -> &Self::Target {
+        &self.data
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum ProjectedSourceIndex {
+    Transcript(usize),
+    Active,
+}
+
+#[derive(Debug)]
+enum ProjectedSource {
+    Cell(ProjectedSourceIndex),
     Output {
-        block: &'a dyn FullscreenOutputBlock,
+        source: ProjectedSourceIndex,
         presentation: ResolvedBlockPresentation,
         focused: bool,
     },
 }
 
-struct ProjectedItem<'a> {
+#[derive(Debug)]
+struct ProjectedItem {
     id: FullscreenItemId,
-    source: ProjectedSource<'a>,
+    source: ProjectedSource,
     separator: usize,
     content_height: usize,
     is_output_block: bool,
@@ -75,7 +99,7 @@ pub(super) fn project_fullscreen_transcript<'a>(
     output_state: &mut FullscreenOutputBlocksState,
     mut measure_cell: impl FnMut(&dyn HistoryCell, bool, &TranscriptEntryId) -> usize,
 ) -> FullscreenTranscriptProjection<'a> {
-    let mut items = Vec::<ProjectedItem<'a>>::new();
+    let mut items = Vec::<ProjectedItem>::new();
     let mut output_positions = HashMap::<OutputBlockId, usize>::new();
 
     for (source_index, (cell, is_active)) in cells
@@ -84,6 +108,11 @@ pub(super) fn project_fullscreen_transcript<'a>(
         .chain(active_cell.map(|cell| (cell, true)))
         .enumerate()
     {
+        let source = if is_active {
+            ProjectedSourceIndex::Active
+        } else {
+            ProjectedSourceIndex::Transcript(source_index)
+        };
         if render_mode == HistoryRenderMode::Rich
             && let (Some(thread_id), Some(output)) = (thread_id, cell.fullscreen_output_block())
         {
@@ -118,7 +147,7 @@ pub(super) fn project_fullscreen_transcript<'a>(
             let item = ProjectedItem {
                 id: FullscreenItemId::OutputBlock(id.clone()),
                 source: ProjectedSource::Output {
-                    block: output,
+                    source,
                     presentation,
                     focused,
                 },
@@ -159,7 +188,7 @@ pub(super) fn project_fullscreen_transcript<'a>(
         let id = FullscreenItemId::Entry(entry_id);
         items.push(ProjectedItem {
             id,
-            source: ProjectedSource::Cell(cell),
+            source: ProjectedSource::Cell(source),
             separator: 0,
             content_height: height,
             is_output_block: false,
@@ -198,13 +227,34 @@ pub(super) fn project_fullscreen_transcript<'a>(
     }
 
     FullscreenTranscriptProjection {
-        items,
-        layout: FullscreenLayoutIndex::new(width, layout_items),
-        output_blocks,
-        ordered_output_keys,
-        total_rows,
-        width,
-        render_mode,
+        data: Arc::new(FullscreenTranscriptLayout {
+            items,
+            layout: Arc::new(FullscreenLayoutIndex::new(width, layout_items)),
+            output_blocks,
+            ordered_output_keys,
+            total_rows,
+            width,
+            render_mode,
+        }),
+        cells,
+        active_cell,
+    }
+}
+
+impl<'a> FullscreenTranscriptProjection<'a> {
+    pub(super) fn from_cached_layout(
+        data: Arc<FullscreenTranscriptLayout>,
+        cells: &'a [Arc<dyn HistoryCell>],
+    ) -> Self {
+        Self {
+            data,
+            cells,
+            active_cell: None,
+        }
+    }
+
+    pub(super) fn layout_data(&self) -> Arc<FullscreenTranscriptLayout> {
+        Arc::clone(&self.data)
     }
 }
 
@@ -242,22 +292,31 @@ impl FullscreenTranscriptProjection<'_> {
 
     fn item_lines(
         &self,
-        item: &ProjectedItem<'_>,
+        item: &ProjectedItem,
         content_start: usize,
         content_end: usize,
     ) -> Vec<Line<'static>> {
         match &item.source {
-            ProjectedSource::Cell(cell) => {
+            ProjectedSource::Cell(source) => {
+                let Some(cell) = self.source_cell(*source) else {
+                    return Vec::new();
+                };
                 let all = cell.display_lines_for_mode(self.width, self.render_mode);
                 let start = content_start.min(all.len());
                 let end = content_end.min(all.len()).max(start);
                 all[start..end].to_vec()
             }
             ProjectedSource::Output {
-                block,
+                source,
                 presentation,
                 focused,
             } => {
+                let Some(block) = self
+                    .source_cell(*source)
+                    .and_then(HistoryCell::fullscreen_output_block)
+                else {
+                    return Vec::new();
+                };
                 let meta = item.output.as_ref().map(|(_, meta)| meta);
                 let disclosure = if meta.is_none_or(|meta| !meta.can_expand) {
                     OutputBlockDisclosure::None
@@ -309,6 +368,13 @@ impl FullscreenTranscriptProjection<'_> {
                 }
                 lines
             }
+        }
+    }
+
+    fn source_cell(&self, source: ProjectedSourceIndex) -> Option<&dyn HistoryCell> {
+        match source {
+            ProjectedSourceIndex::Transcript(index) => self.cells.get(index).map(Arc::as_ref),
+            ProjectedSourceIndex::Active => self.active_cell,
         }
     }
 }

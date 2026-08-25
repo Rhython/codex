@@ -7,6 +7,7 @@
 
 use std::collections::HashMap;
 use std::collections::HashSet;
+use std::sync::Arc;
 
 use codex_protocol::ThreadId;
 
@@ -115,7 +116,7 @@ enum ViewportAnchor {
 #[derive(Clone, Debug, Default)]
 struct ThreadViewportState {
     anchor: ViewportAnchor,
-    last_layout: FullscreenLayoutIndex,
+    last_layout: Arc<FullscreenLayoutIndex>,
     last_viewport_height: usize,
     unseen_items: usize,
 }
@@ -147,11 +148,20 @@ impl FullscreenViewports {
     pub(super) fn update_layout(
         &mut self,
         thread_id: Option<ThreadId>,
-        layout: FullscreenLayoutIndex,
+        layout: impl Into<Arc<FullscreenLayoutIndex>>,
         viewport_height: usize,
     ) -> usize {
+        let layout = layout.into();
         let auto_scroll = self.auto_scroll;
         let state = self.thread_mut(thread_id);
+        if Arc::ptr_eq(&state.last_layout, &layout) && state.last_viewport_height == viewport_height
+        {
+            return if matches!(state.anchor, ViewportAnchor::FollowBottom) {
+                layout.total_height.saturating_sub(viewport_height)
+            } else {
+                current_top(state)
+            };
+        }
         if !matches!(state.anchor, ViewportAnchor::FollowBottom)
             && state.last_layout.width == layout.width
         {

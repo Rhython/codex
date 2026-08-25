@@ -233,6 +233,15 @@ impl FullscreenOutputBlocksState {
             == Some(&id.key)
     }
 
+    pub(super) fn revision(&self, thread_id: ThreadId) -> u64 {
+        self.threads
+            .entries
+            .iter()
+            .find(|(candidate, _)| *candidate == thread_id)
+            .map(|(_, state)| state.revision)
+            .unwrap_or_default()
+    }
+
     pub(super) fn clear_focus(&mut self, thread_id: ThreadId) -> bool {
         let state = self.thread_mut(thread_id);
         let changed = state.focused_block.take().is_some();

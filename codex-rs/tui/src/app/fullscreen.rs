@@ -11,6 +11,7 @@ use super::fullscreen_mouse::MouseWheelDirection;
 use super::fullscreen_mouse::PageDirection;
 use super::fullscreen_output_blocks::FullscreenOutputBlocksState;
 use super::fullscreen_output_blocks::GlobalFoldMode;
+use super::fullscreen_transcript_projection::FullscreenTranscriptLayout;
 use super::fullscreen_viewport::FullscreenViewports;
 use super::*;
 use codex_protocol::config_types::TuiFullscreenOutputBlocksMode;
@@ -23,10 +24,15 @@ use ratatui::style::Modifier;
 use ratatui::style::Stylize;
 use ratatui::widgets::Widget;
 use std::collections::HashMap;
+use std::sync::Arc;
 use std::time::Duration;
 use std::time::Instant;
 use unicode_segmentation::UnicodeSegmentation;
 use unicode_width::UnicodeWidthStr;
+
+const WHEEL_BURST_INTERVAL: Duration = Duration::from_millis(180);
+const WHEEL_ACCELERATION_STEP: f64 = 0.25;
+const MAX_WHEEL_ACCELERATION_STEPS: u8 = 4;
 
 #[derive(Debug)]
 pub(super) struct FullscreenState {
@@ -40,12 +46,25 @@ pub(super) struct FullscreenState {
     pub(super) ordered_output_keys: Vec<crate::history_cell::OutputBlockKey>,
     pub(super) wheel_remainder: f64,
     pub(super) last_wheel: Option<(MouseWheelDirection, Instant)>,
+    pub(super) wheel_acceleration_steps: u8,
     pub(super) bottom_area: Option<Rect>,
     pub(super) scrollbar: Option<FullscreenScrollbar>,
     pub(super) height_cache_key: Option<(u16, crate::history_cell::HistoryRenderMode)>,
     pub(super) height_cache: HashMap<crate::history_cell::TranscriptEntryId, usize>,
+    pub(super) transcript_layout_cache: Option<(
+        FullscreenTranscriptLayoutCacheKey,
+        Arc<FullscreenTranscriptLayout>,
+    )>,
     pub(super) selection: Option<FullscreenTranscriptSelection>,
     pub(super) transcript_snapshot: Option<FullscreenTranscriptSnapshot>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct FullscreenTranscriptLayoutCacheKey {
+    pub(super) width: u16,
+    pub(super) render_mode: crate::history_cell::HistoryRenderMode,
+    pub(super) thread_id: Option<codex_protocol::ThreadId>,
+    pub(super) output_revision: u64,
 }
 
 impl Default for FullscreenState {
@@ -60,10 +79,12 @@ impl Default for FullscreenState {
             ordered_output_keys: Vec::new(),
             wheel_remainder: 0.0,
             last_wheel: None,
+            wheel_acceleration_steps: 0,
             bottom_area: None,
             scrollbar: None,
             height_cache_key: None,
             height_cache: HashMap::new(),
+            transcript_layout_cache: None,
             selection: None,
             transcript_snapshot: None,
         }
@@ -98,8 +119,13 @@ impl FullscreenState {
         self.scrollbar = None;
         self.height_cache.clear();
         self.height_cache_key = None;
+        self.transcript_layout_cache = None;
         self.selection = None;
         self.transcript_snapshot = None;
+    }
+
+    pub(super) fn invalidate_transcript_layout(&mut self) {
+        self.transcript_layout_cache = None;
     }
 
     pub(super) fn next_frame_id(&mut self) -> u64 {
@@ -122,9 +148,19 @@ impl FullscreenState {
         base_speed: f64,
         acceleration_enabled: bool,
     ) -> usize {
-        let now = Instant::now();
+        self.wheel_rows_at(direction, base_speed, acceleration_enabled, Instant::now())
+    }
+
+    fn wheel_rows_at(
+        &mut self,
+        direction: MouseWheelDirection,
+        base_speed: f64,
+        acceleration_enabled: bool,
+        now: Instant,
+    ) -> usize {
         let same_burst = self.last_wheel.is_some_and(|(previous_direction, at)| {
-            previous_direction == direction && now.duration_since(at) <= Duration::from_millis(180)
+            previous_direction == direction
+                && now.saturating_duration_since(at) <= WHEEL_BURST_INTERVAL
         });
         if self
             .last_wheel
@@ -132,8 +168,15 @@ impl FullscreenState {
         {
             self.wheel_remainder = 0.0;
         }
-        let multiplier = if acceleration_enabled && same_burst {
-            2.0
+        self.wheel_acceleration_steps = if same_burst {
+            self.wheel_acceleration_steps
+                .saturating_add(1)
+                .min(MAX_WHEEL_ACCELERATION_STEPS)
+        } else {
+            0
+        };
+        let multiplier = if acceleration_enabled {
+            1.0 + f64::from(self.wheel_acceleration_steps) * WHEEL_ACCELERATION_STEP
         } else {
             1.0
         };

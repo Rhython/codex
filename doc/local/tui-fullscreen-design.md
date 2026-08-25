@@ -8,11 +8,13 @@
 - 固定底部输入区和可滚动会话历史。
 - alternate screen、终端恢复和原生 scrollback 协调。
 - 键盘与鼠标的统一输入模型。
-- 底部工作中 subagent 列表及鼠标点击切换。
+- Statusline 下方的树状 subagent 列表、折叠、延迟清理及鼠标点击切换。
 - overlay、popup、文本选择、链接和 composer 的鼠标行为。
 - 状态一致性、错误处理、性能、安全和测试要求。
 
 本文是独立设计规范，不依赖开发历史或提交记录。实现状态单独记录在 `doc/local/tui-fullscreen-implementation-status.md`。
+
+`tui-fullscreen-ux-improvements-design.md` 是本文的增量规范。关于 agent UI，它明确替代本文中单行 agent strip 的布局、候选集、溢出和生命周期描述；实现应采用 statusline 下方的可折叠 agent tree。
 
 ## 2. 背景
 
@@ -72,9 +74,10 @@ Terminal capability、screen reader、mouse reporting 或增量提交不可靠�
 - Transcript 审阅、搜索、跳转、导出和临时写回 native scrollback。
 - 键盘翻页、跳转、鼠标滚轮和滚动条拖动。
 - 每帧 mouse hit map 与分层事件路由。
-- 底部 agent strip、状态指示、溢出布局和点击切换。
+- Statusline 下方 agent tree、树状折叠、Finished retention、空树隐藏和点击切换。
 - Popup/list 行点击、composer 光标定位和文本选择。
 - Fullscreen tool/activity output block 折叠；详细语义见 [`tui-fullscreen-output-folding-design.md`](tui-fullscreen-output-folding-design.md)。
+- Sticky prompt、常驻 jump-to-bottom、expanded block surface、turn-divider 默认密度与 agent tree；详细语义见 [`tui-fullscreen-ux-improvements-design.md`](tui-fullscreen-ux-improvements-design.md)。
 - Transcript 文本选择、复制、链接激活和新内容提示点击。
 - Overlay 与主全屏界面的 alternate-screen 嵌套。
 - 从 fullscreen 返回 inline 时重建终端 scrollback。
@@ -231,9 +234,11 @@ Agent strip 按以下顺序压缩：
 
 ### 7.3 Modal 与 popup
 
-Approval、request-user-input、picker 或其他 modal bottom view 激活时，agent strip 可以隐藏以保证主要交互空间。已隐藏 strip 不注册 hit region。Composer popup 向上扩展，只改变 bottom surface 高度，不改变 transcript 数据。
+Approval、request-user-input、picker 或其他 modal bottom view 激活时，agent tree 可以隐藏以保证主要交互空间。已隐藏 tree 不注册 hit region。Composer popup 向上扩展，只改变 bottom surface 高度，不改变 transcript 数据。
 
 ## 8. Agent strip 设计
+
+> **已被增量设计替代。** 本节保留为首期单行 strip 的历史背景，不再是实现目标。Statusline 下方 agent tree、每行一个代理、fold、Finished 30 秒 retention、selected timer reset，以及只剩 Main 时整块隐藏的权威语义见 [`tui-fullscreen-ux-improvements-design.md`](tui-fullscreen-ux-improvements-design.md#9-statusline-下方-agent-tree)。
 
 ### 8.1 目标与数据源
 

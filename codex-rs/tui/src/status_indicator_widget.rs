@@ -103,6 +103,11 @@ impl StatusIndicatorWidget {
         }
     }
 
+    pub(crate) fn with_elapsed(mut self, elapsed: Duration) -> Self {
+        self.elapsed_running = elapsed;
+        self
+    }
+
     pub(crate) fn interrupt(&self) {
         self.app_event_tx.interrupt();
     }
