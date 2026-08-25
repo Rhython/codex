@@ -295,11 +295,13 @@ impl App {
                 u16::try_from(visible_start.saturating_sub(scroll_top)).unwrap_or(u16::MAX),
             );
             if block.expanded {
+                let horizontal_inset = u16::from(transcript_area.width > 2);
                 let surface_width = transcript_area
                     .width
-                    .saturating_sub(u16::from(scrollbar.is_some()));
+                    .saturating_sub(u16::from(scrollbar.is_some()))
+                    .saturating_sub(horizontal_inset.saturating_mul(2));
                 let surface = Rect::new(
-                    transcript_area.x,
+                    transcript_area.x.saturating_add(horizontal_inset),
                     visible_y,
                     surface_width,
                     u16::try_from(visible_end.saturating_sub(visible_start)).unwrap_or(u16::MAX),
