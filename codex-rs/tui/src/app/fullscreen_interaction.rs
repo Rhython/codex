@@ -211,6 +211,12 @@ impl App {
             ),
             _ => 0,
         };
+        let agent_tree_view = self.fullscreen.agent_tree_area.map(|area| {
+            (
+                usize::from(area.height),
+                self.fullscreen.agent_tree_row_count,
+            )
+        });
         let changed = match gesture {
             MouseGesture::Wheel {
                 target: MouseScrollTarget::Transcript,
@@ -228,6 +234,24 @@ impl App {
                         .viewports
                         .scroll_down(thread_id, scroll_rows)
             }
+            MouseGesture::Wheel {
+                target: MouseScrollTarget::AgentTree,
+                direction: MouseWheelDirection::Up,
+                ..
+            } => agent_tree_view.is_some_and(|(height, rows)| {
+                self.fullscreen
+                    .agent_tree
+                    .scroll(/*down*/ false, height, rows)
+            }),
+            MouseGesture::Wheel {
+                target: MouseScrollTarget::AgentTree,
+                direction: MouseWheelDirection::Down,
+                ..
+            } => agent_tree_view.is_some_and(|(height, rows)| {
+                self.fullscreen
+                    .agent_tree
+                    .scroll(/*down*/ true, height, rows)
+            }),
             MouseGesture::Wheel {
                 target: MouseScrollTarget::Popup,
                 direction: MouseWheelDirection::Up,
@@ -257,6 +281,9 @@ impl App {
                     self.app_event_tx
                         .send(AppEvent::SelectAgentThread(thread_id));
                     true
+                }
+                MouseAction::ToggleAgentTree(thread_id) => {
+                    self.fullscreen.agent_tree.toggle(thread_id)
                 }
                 MouseAction::OpenAgentPicker => {
                     self.app_event_tx.send(AppEvent::OpenAgentPicker);

@@ -6,11 +6,8 @@ use super::fullscreen::FullscreenTranscriptSnapshot;
 use super::fullscreen::register_fullscreen_link_regions;
 use super::fullscreen::render_fullscreen_scrollbar;
 use super::fullscreen::render_fullscreen_selection;
-use super::fullscreen_agent_strip::AgentStripIdentity;
-use super::fullscreen_agent_strip::AgentStripModel;
-use super::fullscreen_agent_strip::AgentStripStatus;
-use super::fullscreen_agent_strip::AgentStripVisualState;
-use super::fullscreen_agent_strip::layout_agent_strip;
+use super::fullscreen_agent_tree::AgentTreeStatus;
+use super::fullscreen_agent_tree::render_agent_tree;
 use super::fullscreen_mouse::InteractionLayer;
 use super::fullscreen_mouse::MouseAction;
 use super::fullscreen_mouse::MouseHitMap;
@@ -63,6 +60,9 @@ impl App {
             tui.frame_requester().schedule_frame();
         }
         if let Some(delay) = crate::fullscreen_startup_health::mark_frame_presented() {
+            tui.frame_requester().schedule_frame_in(delay);
+        }
+        if let Some(delay) = self.fullscreen.agent_tree.next_deadline_delay() {
             tui.frame_requester().schedule_frame_in(delay);
         }
         Ok(rendered_area)
@@ -156,40 +156,50 @@ impl App {
                 .retain_blocks(thread_id, projection.ordered_output_keys.iter().cloned());
         }
 
-        let agent_strip = AgentStripModel::from_navigation_with_status(
-            &self.agent_navigation,
-            AgentStripIdentity {
-                primary_thread_id: self.primary_thread_id,
-                displayed_thread_id: thread_id,
-            },
-            |candidate, status| {
-                if self
-                    .thread_event_channels
-                    .get(&candidate)
+        let bottom = self.chat_widget.fullscreen_bottom_renderable();
+        let bottom_height = bottom.desired_height(width).min(area.height);
+        let chrome_allowed = self.chat_widget.no_modal_or_popup_active();
+        let attention_threads = self
+            .agent_navigation
+            .tracked_thread_ids()
+            .into_iter()
+            .filter(|candidate| {
+                self.thread_event_channels
+                    .get(candidate)
                     .and_then(|channel| channel.store.try_lock().ok())
                     .is_some_and(|store| {
                         store.has_pending_thread_approvals()
                             || store.has_pending_thread_user_input()
                     })
-                {
-                    AgentStripStatus::NeedsAttention
-                } else {
-                    status
-                }
-            },
-        );
-
-        let bottom = self.chat_widget.fullscreen_bottom_renderable();
-        let bottom_height = bottom.desired_height(width).min(area.height);
-        let show_agent_strip = self.chat_widget.no_modal_or_popup_active()
-            && agent_strip.is_visible()
-            && area.height > bottom_height;
-        let agent_strip_height = u16::from(show_agent_strip);
+            })
+            .collect::<std::collections::HashSet<_>>();
+        let agent_tree_rows = if chrome_allowed {
+            self.fullscreen.agent_tree.rows(
+                &self.agent_navigation,
+                self.primary_thread_id,
+                thread_id,
+                |candidate, status| {
+                    if attention_threads.contains(&candidate) {
+                        AgentTreeStatus::NeedsInput
+                    } else {
+                        status
+                    }
+                },
+            )
+        } else {
+            Vec::new()
+        };
+        let max_agent_tree_height = area
+            .height
+            .saturating_sub(bottom_height)
+            .min((area.height / 3).max(1));
+        let agent_tree_height = u16::try_from(agent_tree_rows.len())
+            .unwrap_or(u16::MAX)
+            .min(max_agent_tree_height);
         let transcript_surface_height = area
             .height
             .saturating_sub(bottom_height)
-            .saturating_sub(agent_strip_height);
-        let chrome_allowed = self.chat_widget.no_modal_or_popup_active();
+            .saturating_sub(agent_tree_height);
         let mut follow_height = u16::from(
             chrome_allowed
                 && self.fullscreen.viewports.is_pinned(thread_id)
@@ -340,22 +350,28 @@ impl App {
         }
         let bottom_area = Rect::new(
             area.x,
-            area.bottom().saturating_sub(bottom_height),
+            area.bottom()
+                .saturating_sub(agent_tree_height)
+                .saturating_sub(bottom_height),
             area.width,
             bottom_height,
         );
-        if show_agent_strip {
-            let strip_area = Rect::new(area.x, bottom_area.y.saturating_sub(1), area.width, 1);
-            let visual = AgentStripVisualState {
-                hovered_action: self.fullscreen.mouse.hovered_action(),
-                pressed_action: self.fullscreen.mouse.pressed_action(),
-                pending_thread_id: self.pending_agent_thread_id,
-            };
-            if let Some(layout) = layout_agent_strip(&agent_strip, strip_area, visual) {
-                layout.render(buf);
-                hit_map.extend(layout.hit_regions().iter().cloned());
-            }
+        let agent_tree_area =
+            Rect::new(area.x, bottom_area.bottom(), area.width, agent_tree_height);
+        if agent_tree_height > 0 {
+            let scroll = self
+                .fullscreen
+                .agent_tree
+                .visible_scroll(&agent_tree_rows, usize::from(agent_tree_height));
+            hit_map.extend(render_agent_tree(
+                &agent_tree_rows,
+                agent_tree_area,
+                scroll,
+                buf,
+            ));
         }
+        self.fullscreen.agent_tree_area = (agent_tree_height > 0).then_some(agent_tree_area);
+        self.fullscreen.agent_tree_row_count = agent_tree_rows.len();
         bottom.render(bottom_area, buf);
         hit_map.push(MouseHitRegion::scroll_surface(
             bottom_area,
