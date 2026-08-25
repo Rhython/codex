@@ -220,6 +220,7 @@ async fn expanded_output_surface_remains_clickable_without_its_header() {
         .expect("expanded output surface");
 
     insta::assert_snapshot!("fullscreen_expanded_output_surface", rendered);
+    assert_eq!(surface.rect.x, area.x);
     assert!(surface.rect.height > 1);
     assert_ne!(
         buffer[(surface.rect.right().saturating_sub(1), surface.rect.y)].style(),
