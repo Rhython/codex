@@ -15,11 +15,13 @@ use super::fullscreen_mouse::InteractionLayer;
 use super::fullscreen_mouse::MouseAction;
 use super::fullscreen_mouse::MouseHitMap;
 use super::fullscreen_mouse::MouseHitRegion;
+use super::fullscreen_mouse::MouseMode;
 use super::fullscreen_mouse::MouseScrollTarget;
 use super::fullscreen_transcript_projection::FullscreenTranscriptProjection;
 use super::fullscreen_transcript_projection::project_fullscreen_transcript;
 use super::*;
 use ratatui::buffer::Buffer;
+use ratatui::layout::Alignment;
 use ratatui::layout::Size;
 use ratatui::style::Stylize;
 use ratatui::text::Line;
@@ -27,6 +29,7 @@ use ratatui::widgets::Clear;
 use ratatui::widgets::Paragraph;
 use ratatui::widgets::Widget;
 use std::sync::Arc;
+use unicode_width::UnicodeWidthStr;
 
 impl App {
     pub(super) fn render_fullscreen_chat_frame(
@@ -182,15 +185,44 @@ impl App {
             && agent_strip.is_visible()
             && area.height > bottom_height;
         let agent_strip_height = u16::from(show_agent_strip);
-        let transcript_height = area
+        let transcript_surface_height = area
             .height
             .saturating_sub(bottom_height)
             .saturating_sub(agent_strip_height);
-        let scroll_top = self.fullscreen.viewports.update_layout(
+        let chrome_allowed = self.chat_widget.no_modal_or_popup_active();
+        let mut follow_height = u16::from(
+            chrome_allowed
+                && self.fullscreen.viewports.is_pinned(thread_id)
+                && transcript_surface_height > 0,
+        );
+        let mut transcript_height = transcript_surface_height.saturating_sub(follow_height);
+        let mut scroll_top = self.fullscreen.viewports.update_layout(
             thread_id,
             projection.layout.clone(),
             usize::from(transcript_height),
         );
+        if follow_height > 0 && !self.fullscreen.viewports.is_pinned(thread_id) {
+            follow_height = 0;
+            transcript_height = transcript_surface_height;
+            scroll_top = self.fullscreen.viewports.update_layout(
+                thread_id,
+                projection.layout.clone(),
+                usize::from(transcript_height),
+            );
+        }
+        let mut sticky_prompt = chrome_allowed
+            .then(|| projection.sticky_prompt(scroll_top))
+            .flatten();
+        let sticky_height = u16::from(sticky_prompt.is_some() && transcript_height > 1);
+        if sticky_height > 0 {
+            transcript_height = transcript_height.saturating_sub(sticky_height);
+            scroll_top = self.fullscreen.viewports.update_layout(
+                thread_id,
+                projection.layout.clone(),
+                usize::from(transcript_height),
+            );
+            sticky_prompt = projection.sticky_prompt(scroll_top);
+        }
         let visible_lines = projection.visible_lines(scroll_top, usize::from(transcript_height));
         let visible_plain_lines = visible_lines
             .iter()
@@ -203,7 +235,18 @@ impl App {
             .collect::<Vec<_>>();
         let unseen_items = self.fullscreen.viewports.unseen_items(thread_id);
         Clear.render(area, buf);
-        let transcript_area = Rect::new(area.x, area.y, area.width, transcript_height);
+        let sticky_area = Rect::new(area.x, area.y, area.width, sticky_height);
+        if let Some(prompt) = sticky_prompt.filter(|_| sticky_height > 0) {
+            Line::from(vec!["› ".dim(), prompt.label.clone().into()])
+                .style(crate::style::fullscreen_muted_surface_style())
+                .render(sticky_area, buf);
+        }
+        let transcript_area = Rect::new(
+            area.x,
+            area.y.saturating_add(sticky_height),
+            area.width,
+            transcript_height,
+        );
         Paragraph::new(visible_lines).render(transcript_area, buf);
         let transcript_snapshot = FullscreenTranscriptSnapshot {
             area: transcript_area,
@@ -231,47 +274,69 @@ impl App {
             hit_map,
         );
         for block in &projection.output_blocks {
-            let Some(visible_row) = block.header_row.checked_sub(scroll_top) else {
-                continue;
-            };
-            if visible_row >= usize::from(transcript_area.height) || !block.meta.can_expand {
+            let visible_start = block.header_row.max(scroll_top);
+            let visible_end = block
+                .end_row
+                .min(scroll_top.saturating_add(usize::from(transcript_area.height)));
+            if visible_start >= visible_end {
                 continue;
             }
-            hit_map.push(MouseHitRegion::click(
-                Rect::new(
-                    transcript_area.x,
-                    transcript_area
-                        .y
-                        .saturating_add(u16::try_from(visible_row).unwrap_or(u16::MAX)),
-                    transcript_area.width,
-                    1,
-                ),
-                InteractionLayer::TranscriptContent,
-                MouseAction::ToggleOutputBlock(block.id.clone()),
-            ));
+            let visible_y = transcript_area.y.saturating_add(
+                u16::try_from(visible_start.saturating_sub(scroll_top)).unwrap_or(u16::MAX),
+            );
+            if block.expanded {
+                let inset = u16::from(transcript_area.width > 2);
+                let surface_width = transcript_area
+                    .width
+                    .saturating_sub(u16::from(scrollbar.is_some()))
+                    .saturating_sub(inset.saturating_mul(2));
+                let surface = Rect::new(
+                    transcript_area.x.saturating_add(inset),
+                    visible_y,
+                    surface_width,
+                    u16::try_from(visible_end.saturating_sub(visible_start)).unwrap_or(u16::MAX),
+                );
+                buf.set_style(surface, crate::style::fullscreen_muted_surface_style());
+                if self.fullscreen.mouse.mode() == MouseMode::Full {
+                    hit_map.push(MouseHitRegion::click_and_drag(
+                        surface,
+                        InteractionLayer::TranscriptContent,
+                        MouseAction::ToggleOutputBlock(block.id.clone()),
+                    ));
+                }
+            } else if block.header_row >= scroll_top && block.meta.can_expand {
+                hit_map.push(MouseHitRegion::click(
+                    Rect::new(transcript_area.x, visible_y, transcript_area.width, 1),
+                    InteractionLayer::TranscriptContent,
+                    MouseAction::ToggleOutputBlock(block.id.clone()),
+                ));
+            }
         }
         register_fullscreen_link_regions(transcript_area, buf, hit_map);
-        if unseen_items > 0 && transcript_area.height > 0 {
-            let follow_binding =
-                crate::keymap::primary_binding(&self.keymap.pager.fullscreen_jump_bottom)
-                    .map(|binding| binding.display_label())
-                    .unwrap_or_else(|| "bottom binding".to_string());
-            let hint = format!("↓ {unseen_items} new items · {follow_binding} to follow");
-            let hint_width = transcript_area
-                .width
-                .saturating_sub(u16::from(scrollbar.is_some()));
-            let hint_area = Rect::new(
-                transcript_area.x,
-                transcript_area.bottom().saturating_sub(1),
-                hint_width,
+        if follow_height > 0 {
+            let binding = crate::keymap::primary_binding(&self.keymap.pager.fullscreen_jump_bottom)
+                .map(|binding| binding.display_label());
+            let follow_area = Rect::new(
+                area.x,
+                transcript_area.bottom(),
+                area.width.saturating_sub(u16::from(scrollbar.is_some())),
                 1,
             );
-            Line::from(hint).dim().render(hint_area, buf);
-            hit_map.push(MouseHitRegion::click(
-                hint_area,
-                InteractionLayer::TranscriptChrome,
-                MouseAction::FollowTranscriptBottom,
-            ));
+            Line::from(follow_bottom_label(
+                follow_area.width,
+                unseen_items,
+                binding.as_deref(),
+            ))
+            .alignment(Alignment::Center)
+            .dim()
+            .render(follow_area, buf);
+            if self.fullscreen.mouse.mode() == MouseMode::Full {
+                hit_map.push(MouseHitRegion::click(
+                    follow_area,
+                    InteractionLayer::TranscriptChrome,
+                    MouseAction::FollowTranscriptBottom,
+                ));
+            }
         }
         let bottom_area = Rect::new(
             area.x,
@@ -349,4 +414,30 @@ impl App {
             transcript_snapshot,
         }
     }
+}
+
+fn follow_bottom_label(width: u16, unseen_items: usize, binding: Option<&str>) -> String {
+    let binding_suffix = binding
+        .map(|binding| format!("  {binding}"))
+        .unwrap_or_default();
+    let count_prefix = (unseen_items > 0).then(|| format!("{unseen_items} new items · "));
+    let compact_count = (unseen_items > 0).then(|| format!("+{unseen_items} · "));
+    let candidates = [
+        format!(
+            "{}Jump to bottom{binding_suffix} ↓",
+            count_prefix.as_deref().unwrap_or_default()
+        ),
+        format!(
+            "{}Bottom{binding_suffix} ↓",
+            compact_count.as_deref().unwrap_or_default()
+        ),
+        binding
+            .map(|binding| format!("{binding} ↓"))
+            .unwrap_or_else(|| "Jump to bottom ↓".to_string()),
+    ];
+    candidates
+        .iter()
+        .find(|candidate| candidate.width() <= usize::from(width))
+        .unwrap_or(&candidates[2])
+        .clone()
 }

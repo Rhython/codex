@@ -349,14 +349,29 @@ impl App {
                 action: MouseAction::BeginTextSelection,
                 origin,
                 position,
+            }
+            | MouseGesture::DragStarted {
+                action: MouseAction::ToggleOutputBlock(_),
+                origin,
+                position,
             } => self.fullscreen.start_selection(origin, position),
             MouseGesture::Dragged {
                 action: MouseAction::BeginTextSelection,
                 position,
                 ..
+            }
+            | MouseGesture::Dragged {
+                action: MouseAction::ToggleOutputBlock(_),
+                position,
+                ..
             } => self.fullscreen.update_selection(position),
             MouseGesture::DragEnded {
                 action: MouseAction::BeginTextSelection,
+                position,
+                ..
+            }
+            | MouseGesture::DragEnded {
+                action: MouseAction::ToggleOutputBlock(_),
                 position,
                 ..
             } => {

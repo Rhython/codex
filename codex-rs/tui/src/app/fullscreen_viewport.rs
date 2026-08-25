@@ -193,7 +193,10 @@ impl FullscreenViewports {
                 .unwrap_or(old_top)
                 .min(max_top),
         };
-        if !matches!(state.anchor, ViewportAnchor::FollowBottom) || !auto_scroll {
+        if !matches!(state.anchor, ViewportAnchor::FollowBottom) && top == max_top && auto_scroll {
+            state.anchor = ViewportAnchor::FollowBottom;
+            state.unseen_items = 0;
+        } else if !matches!(state.anchor, ViewportAnchor::FollowBottom) || !auto_scroll {
             state.anchor = layout
                 .anchor_for_top(top)
                 .unwrap_or(ViewportAnchor::FollowBottom);
@@ -287,6 +290,12 @@ impl FullscreenViewports {
             .get(&thread_id)
             .map(|state| state.unseen_items)
             .unwrap_or(0)
+    }
+
+    pub(super) fn is_pinned(&self, thread_id: Option<ThreadId>) -> bool {
+        self.threads
+            .get(&thread_id)
+            .is_some_and(|state| !matches!(state.anchor, ViewportAnchor::FollowBottom))
     }
 
     fn thread_mut(&mut self, thread_id: Option<ThreadId>) -> &mut ThreadViewportState {

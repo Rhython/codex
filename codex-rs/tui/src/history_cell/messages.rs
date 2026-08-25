@@ -7,6 +7,9 @@ use crate::terminal_hyperlinks::remap_wrapped_line;
 use crate::wrapping::url_preserving_wrap_options;
 use crate::wrapping::word_wrap_line;
 use std::borrow::Cow;
+use unicode_width::UnicodeWidthStr;
+
+const FULLSCREEN_PROMPT_LABEL_MAX_WIDTH: usize = 256;
 
 #[derive(Debug)]
 pub(crate) struct UserHistoryCell {
@@ -290,6 +293,37 @@ impl HistoryCell for UserHistoryCell {
             );
         }
         lines
+    }
+
+    fn fullscreen_user_prompt_label(&self) -> Option<String> {
+        let sanitized = sanitize_user_text((&self.message).into());
+        let mut label = String::new();
+        for word in sanitized.split_whitespace() {
+            let separator = usize::from(!label.is_empty());
+            let remaining = FULLSCREEN_PROMPT_LABEL_MAX_WIDTH
+                .saturating_sub(label.width())
+                .saturating_sub(separator);
+            if remaining == 0 {
+                break;
+            }
+            if separator > 0 {
+                label.push(' ');
+            }
+            let (prefix, _, prefix_width) = take_prefix_by_width(word, remaining);
+            label.push_str(&prefix);
+            if prefix_width < word.width() {
+                break;
+            }
+        }
+        if !label.is_empty() {
+            return Some(label);
+        }
+
+        let image_count = self
+            .local_image_paths
+            .len()
+            .saturating_add(self.remote_image_urls.len());
+        (image_count > 0).then(|| format!("User message with {image_count} images"))
     }
 }
 
