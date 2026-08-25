@@ -2768,6 +2768,31 @@ async fn status_widget_active_snapshot() {
 }
 
 #[tokio::test]
+async fn restoring_agent_turn_elapsed_preserves_the_longest_runtime() {
+    let (mut chat, _rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
+    chat.on_task_started();
+
+    chat.restore_agent_turn_elapsed(std::time::Duration::from_secs(75));
+    let restored_elapsed = chat
+        .bottom_pane
+        .status_widget()
+        .expect("status indicator")
+        .elapsed_seconds();
+    assert!(
+        (75..=76).contains(&restored_elapsed),
+        "expected restored timer near 75s, got {restored_elapsed}s"
+    );
+
+    chat.restore_agent_turn_elapsed(std::time::Duration::from_secs(5));
+    let elapsed_after_shorter_restore = chat
+        .bottom_pane
+        .status_widget()
+        .expect("status indicator")
+        .elapsed_seconds();
+    assert!(elapsed_after_shorter_restore >= restored_elapsed);
+}
+
+#[tokio::test]
 async fn stream_error_updates_status_indicator() {
     let (mut chat, mut rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
     chat.bottom_pane.set_task_running(/*running*/ true);

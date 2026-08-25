@@ -1,6 +1,7 @@
 //! Primary conversation rendering for the alternate-screen TUI mode.
 
 use super::fullscreen_agent_tree::FullscreenAgentTreeState;
+use super::fullscreen_copy::FullscreenCopyToast;
 use super::fullscreen_mouse::HitMapUpdate;
 use super::fullscreen_mouse::InteractionLayer;
 use super::fullscreen_mouse::MouseAction;
@@ -58,6 +59,9 @@ pub(super) struct FullscreenState {
     )>,
     pub(super) selection: Option<FullscreenTranscriptSelection>,
     pub(super) transcript_snapshot: Option<FullscreenTranscriptSnapshot>,
+    pub(super) composer_selection: Option<FullscreenTranscriptSelection>,
+    pub(super) composer_snapshot: Option<FullscreenTranscriptSnapshot>,
+    pub(super) copy_toast: FullscreenCopyToast,
     pub(super) agent_tree: FullscreenAgentTreeState,
     pub(super) agent_tree_area: Option<Rect>,
     pub(super) agent_tree_row_count: usize,
@@ -91,6 +95,9 @@ impl Default for FullscreenState {
             transcript_layout_cache: None,
             selection: None,
             transcript_snapshot: None,
+            composer_selection: None,
+            composer_snapshot: None,
+            copy_toast: FullscreenCopyToast::default(),
             agent_tree: FullscreenAgentTreeState::default(),
             agent_tree_area: None,
             agent_tree_row_count: 0,
@@ -129,6 +136,8 @@ impl FullscreenState {
         self.transcript_layout_cache = None;
         self.selection = None;
         self.transcript_snapshot = None;
+        self.composer_selection = None;
+        self.composer_snapshot = None;
         self.agent_tree_area = None;
         self.agent_tree_row_count = 0;
     }
@@ -211,6 +220,7 @@ impl FullscreenState {
             return false;
         };
         self.selection = Some(FullscreenTranscriptSelection { anchor, focus });
+        self.composer_selection = None;
         true
     }
 
@@ -271,6 +281,7 @@ impl FullscreenState {
                 column: end,
             },
         });
+        self.composer_selection = None;
         true
     }
 
@@ -299,7 +310,66 @@ impl FullscreenState {
                 column: end,
             },
         });
+        self.composer_selection = None;
         true
+    }
+
+    pub(super) fn start_composer_selection(
+        &mut self,
+        origin: ratatui::layout::Position,
+        position: ratatui::layout::Position,
+    ) -> bool {
+        let Some(snapshot) = self.composer_snapshot.as_ref() else {
+            return false;
+        };
+        let Some(anchor) = snapshot.point_at(origin) else {
+            return false;
+        };
+        let Some(focus) = snapshot.point_at(position) else {
+            return false;
+        };
+        self.composer_selection = Some(FullscreenTranscriptSelection { anchor, focus });
+        self.selection = None;
+        true
+    }
+
+    pub(super) fn update_composer_selection(
+        &mut self,
+        position: ratatui::layout::Position,
+    ) -> bool {
+        let Some(focus) = self
+            .composer_snapshot
+            .as_ref()
+            .and_then(|snapshot| snapshot.point_at(position))
+        else {
+            return false;
+        };
+        let Some(selection) = self.composer_selection.as_mut() else {
+            return false;
+        };
+        let changed = selection.focus != focus;
+        selection.focus = focus;
+        changed
+    }
+
+    pub(super) fn selected_text(&self) -> Option<String> {
+        if let (Some(snapshot), Some(selection)) =
+            (self.composer_snapshot.as_ref(), self.composer_selection)
+        {
+            return snapshot.selected_text(selection);
+        }
+        let (Some(snapshot), Some(selection)) = (self.transcript_snapshot.as_ref(), self.selection)
+        else {
+            return None;
+        };
+        snapshot.selected_text(selection)
+    }
+
+    pub(super) fn clear_selection(&mut self) -> bool {
+        let had_selection = self.selection.is_some() || self.composer_selection.is_some();
+        self.selection = None;
+        self.composer_selection = None;
+        had_selection
     }
 }
 
@@ -347,6 +417,7 @@ pub(super) struct FullscreenContentRender {
     pub(super) bottom_area: Rect,
     pub(super) scrollbar: Option<FullscreenScrollbar>,
     pub(super) transcript_snapshot: FullscreenTranscriptSnapshot,
+    pub(super) composer_snapshot: Option<FullscreenTranscriptSnapshot>,
 }
 
 #[derive(Clone, Copy, Debug)]

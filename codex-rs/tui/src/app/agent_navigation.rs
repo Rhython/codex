@@ -28,6 +28,8 @@ use codex_protocol::ThreadId;
 use ratatui::text::Span;
 use std::collections::HashMap;
 use std::collections::HashSet;
+use std::time::Duration;
+use std::time::Instant;
 use uuid::Uuid;
 
 /// Small state container for multi-agent picker ordering and labeling.
@@ -47,6 +49,8 @@ pub(crate) struct AgentNavigationState {
     order: Vec<ThreadId>,
     /// Threads with observed terminal liveness that must not be revived by delayed activity.
     stopped_threads: HashSet<ThreadId>,
+    /// Monotonic start times for currently running threads.
+    running_started_at: HashMap<ThreadId, Instant>,
     /// Spawned child threads whose instructions are owned by their parent agent.
     parent_owned_threads: HashSet<ThreadId>,
     /// Coalesces root refreshes while rejecting replies from a previous session.
@@ -152,29 +156,34 @@ impl AgentNavigationState {
         if !self.threads.contains_key(&activity.thread_id) {
             self.order.push(activity.thread_id);
         }
-        let entry =
-            self.threads
-                .entry(activity.thread_id)
-                .or_insert_with(|| AgentPickerThreadEntry {
-                    agent_nickname: None,
-                    agent_role: None,
-                    agent_path: None,
-                    is_running: false,
-                    is_closed: false,
-                });
-        entry.agent_path = Some(activity.agent_path);
+        self.threads
+            .entry(activity.thread_id)
+            .or_insert_with(|| AgentPickerThreadEntry {
+                agent_nickname: None,
+                agent_role: None,
+                agent_path: None,
+                is_running: false,
+                is_closed: false,
+            })
+            .agent_path = Some(activity.agent_path);
         if activity.is_running_hint
-            && !entry.is_closed
+            && !self
+                .threads
+                .get(&activity.thread_id)
+                .is_some_and(|entry| entry.is_closed)
             && !self.stopped_threads.contains(&activity.thread_id)
         {
-            entry.is_running = true;
+            self.mark_running(activity.thread_id);
         } else {
-            entry.is_running = false;
-            self.stopped_threads.insert(activity.thread_id);
+            self.mark_stopped(activity.thread_id);
         }
     }
 
     pub(crate) fn mark_running(&mut self, thread_id: ThreadId) {
+        self.mark_running_at(thread_id, Instant::now());
+    }
+
+    pub(crate) fn mark_running_at(&mut self, thread_id: ThreadId, now: Instant) {
         if self
             .threads
             .get(&thread_id)
@@ -183,7 +192,7 @@ impl AgentNavigationState {
             return;
         }
         self.stopped_threads.remove(&thread_id);
-        self.set_running(thread_id, /*is_running*/ true);
+        self.set_running_at(thread_id, /*is_running*/ true, now);
     }
 
     pub(crate) fn mark_stopped(&mut self, thread_id: ThreadId) {
@@ -192,9 +201,28 @@ impl AgentNavigationState {
     }
 
     pub(crate) fn set_running(&mut self, thread_id: ThreadId, is_running: bool) {
+        self.set_running_at(thread_id, is_running, Instant::now());
+    }
+
+    fn set_running_at(&mut self, thread_id: ThreadId, is_running: bool, now: Instant) {
         if let Some(entry) = self.threads.get_mut(&thread_id) {
+            if is_running && !entry.is_running {
+                self.running_started_at.insert(thread_id, now);
+            } else if !is_running {
+                self.running_started_at.remove(&thread_id);
+            }
             entry.is_running = is_running;
         }
+    }
+
+    pub(crate) fn running_elapsed(&self, thread_id: ThreadId) -> Option<Duration> {
+        self.running_elapsed_at(thread_id, Instant::now())
+    }
+
+    pub(crate) fn running_elapsed_at(&self, thread_id: ThreadId, now: Instant) -> Option<Duration> {
+        self.running_started_at
+            .get(&thread_id)
+            .map(|started_at| now.saturating_duration_since(*started_at))
     }
 
     pub(crate) fn set_agent_path(&mut self, thread_id: ThreadId, agent_path: Option<String>) {
@@ -212,6 +240,7 @@ impl AgentNavigationState {
     /// this up" by deleting the entry instead, wraparound navigation will silently change shape
     /// mid-session.
     pub(crate) fn mark_closed(&mut self, thread_id: ThreadId) {
+        self.running_started_at.remove(&thread_id);
         if let Some(entry) = self.threads.get_mut(&thread_id) {
             entry.is_closed = true;
             entry.is_running = false;
@@ -231,6 +260,7 @@ impl AgentNavigationState {
         self.threads.clear();
         self.order.clear();
         self.stopped_threads.clear();
+        self.running_started_at.clear();
         self.parent_owned_threads.clear();
         self.picker_refresh = None;
     }
@@ -244,6 +274,7 @@ impl AgentNavigationState {
         self.threads.remove(&thread_id);
         self.order.retain(|candidate| *candidate != thread_id);
         self.stopped_threads.remove(&thread_id);
+        self.running_started_at.remove(&thread_id);
         self.parent_owned_threads.remove(&thread_id);
     }
 

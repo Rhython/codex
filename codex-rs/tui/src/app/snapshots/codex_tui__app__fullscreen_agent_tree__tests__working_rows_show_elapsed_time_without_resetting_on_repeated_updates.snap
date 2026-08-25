@@ -1,0 +1,5 @@
+---
+source: tui/src/app/fullscreen_agent_tree_tests.rs
+expression: rendered
+---
+  └─ ▾ /root/parent (+1)        ● Working (1m 05s)

@@ -4,18 +4,13 @@ use super::*;
 use crate::app_event::TranscriptExportDestination;
 
 impl ChatWidget {
-    pub(crate) fn copy_fullscreen_selection(&mut self, text: &str) {
+    pub(crate) fn copy_fullscreen_selection(&mut self, text: &str) -> Result<(), String> {
         match crate::clipboard_copy::copy_to_clipboard(text) {
             Ok(lease) => {
                 self.clipboard_lease = lease;
-                self.add_info_message(
-                    "Copied selection to clipboard".to_string(),
-                    /*hint*/ None,
-                );
+                Ok(())
             }
-            Err(err) => {
-                self.add_error_message(format!("Failed to copy selection: {err}"));
-            }
+            Err(err) => Err(err),
         }
     }
 

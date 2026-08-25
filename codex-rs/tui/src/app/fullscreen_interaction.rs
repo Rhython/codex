@@ -13,7 +13,34 @@ use crossterm::event::KeyCode;
 use crossterm::event::KeyEvent;
 use crossterm::event::KeyEventKind;
 use crossterm::event::KeyModifiers;
+use crossterm::event::MouseButton;
 use crossterm::event::MouseEvent;
+use crossterm::event::MouseEventKind;
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum FullscreenSelectionCopyAction {
+    ConsumePress,
+    CopyOnRelease,
+}
+
+fn fullscreen_selection_copy_action(kind: MouseEventKind) -> Option<FullscreenSelectionCopyAction> {
+    match kind {
+        MouseEventKind::Down(MouseButton::Right) => {
+            Some(FullscreenSelectionCopyAction::ConsumePress)
+        }
+        MouseEventKind::Up(MouseButton::Right) => {
+            Some(FullscreenSelectionCopyAction::CopyOnRelease)
+        }
+        MouseEventKind::Down(MouseButton::Left | MouseButton::Middle)
+        | MouseEventKind::Up(MouseButton::Left | MouseButton::Middle)
+        | MouseEventKind::Drag(_)
+        | MouseEventKind::Moved
+        | MouseEventKind::ScrollDown
+        | MouseEventKind::ScrollUp
+        | MouseEventKind::ScrollLeft
+        | MouseEventKind::ScrollRight => None,
+    }
+}
 
 impl App {
     pub(super) fn handle_fullscreen_key_event(&mut self, key_event: KeyEvent) -> bool {
@@ -25,14 +52,9 @@ impl App {
         let thread_id = self.current_displayed_thread_id();
         if key_event.code == KeyCode::Char('c')
             && key_event.modifiers.contains(KeyModifiers::CONTROL)
-            && let (Some(snapshot), Some(selection)) = (
-                self.fullscreen.transcript_snapshot.as_ref(),
-                self.fullscreen.selection,
-            )
-            && let Some(text) = snapshot.selected_text(selection)
+            && let Some(text) = self.fullscreen.selected_text()
         {
-            self.chat_widget.copy_fullscreen_selection(&text);
-            return true;
+            return self.copy_fullscreen_text(&text);
         }
         if key_event.modifiers.contains(KeyModifiers::SHIFT)
             && let Some(selection) = self.fullscreen.selection.as_mut()
@@ -79,7 +101,7 @@ impl App {
                 return true;
             }
         }
-        if self.fullscreen.selection.is_some()
+        if (self.fullscreen.selection.is_some() || self.fullscreen.composer_selection.is_some())
             && matches!(
                 key_event.code,
                 KeyCode::Char(_) | KeyCode::Enter | KeyCode::Left | KeyCode::Right
@@ -87,7 +109,7 @@ impl App {
             && !key_event.modifiers.contains(KeyModifiers::ALT)
             && !key_event.modifiers.contains(KeyModifiers::CONTROL)
         {
-            self.fullscreen.selection = None;
+            self.fullscreen.clear_selection();
         }
         if self.keymap.pager.page_up.is_pressed(key_event) {
             let rows = self.fullscreen.viewports.page_rows(thread_id);
@@ -190,6 +212,19 @@ impl App {
             && !self.chat_widget.fullscreen_bottom_mouse_active()
         {
             return false;
+        }
+        if let Some(action) = fullscreen_selection_copy_action(mouse_event.kind)
+            && let Some(text) = self
+                .fullscreen
+                .selected_text()
+                .filter(|text| !text.is_empty())
+        {
+            match action {
+                FullscreenSelectionCopyAction::ConsumePress => return true,
+                FullscreenSelectionCopyAction::CopyOnRelease => {
+                    return self.copy_fullscreen_text(&text);
+                }
+            }
         }
         let Some(terminal_size) = self.fullscreen.mouse.hit_map().map(|map| map.terminal_size)
         else {
@@ -310,8 +345,10 @@ impl App {
                     let Some(bottom_area) = self.fullscreen.bottom_area else {
                         return result.consumed || result.interaction_changed;
                     };
+                    let cleared = self.fullscreen.clear_selection();
                     self.chat_widget
                         .place_composer_cursor_from_fullscreen_position(bottom_area, position)
+                        || cleared
                 }
                 MouseAction::ScrollbarTrack(direction) => {
                     let rows = self.fullscreen.viewports.page_rows(thread_id);
@@ -337,7 +374,7 @@ impl App {
                     } else if count >= 3 {
                         self.fullscreen.select_line_at(position)
                     } else {
-                        self.fullscreen.selection.take().is_some()
+                        self.fullscreen.clear_selection()
                     }
                 }
                 MouseAction::SelectPopupItem(item_id) => {
@@ -382,6 +419,11 @@ impl App {
                 origin,
                 position,
             } => self.fullscreen.start_selection(origin, position),
+            MouseGesture::DragStarted {
+                action: MouseAction::PlaceComposerCursor,
+                origin,
+                position,
+            } => self.fullscreen.start_composer_selection(origin, position),
             MouseGesture::Dragged {
                 action: MouseAction::BeginTextSelection,
                 position,
@@ -392,6 +434,11 @@ impl App {
                 position,
                 ..
             } => self.fullscreen.update_selection(position),
+            MouseGesture::Dragged {
+                action: MouseAction::PlaceComposerCursor,
+                position,
+                ..
+            } => self.fullscreen.update_composer_selection(position),
             MouseGesture::DragEnded {
                 action: MouseAction::BeginTextSelection,
                 position,
@@ -404,14 +451,24 @@ impl App {
             } => {
                 let changed = self.fullscreen.update_selection(position);
                 if self.config.tui_copy_on_select
-                    && let (Some(snapshot), Some(selection)) = (
-                        self.fullscreen.transcript_snapshot.as_ref(),
-                        self.fullscreen.selection,
-                    )
-                    && let Some(text) = snapshot.selected_text(selection)
+                    && let Some(text) = self.fullscreen.selected_text()
                     && !text.is_empty()
                 {
-                    self.chat_widget.copy_fullscreen_selection(&text);
+                    self.copy_fullscreen_text(&text);
+                }
+                changed
+            }
+            MouseGesture::DragEnded {
+                action: MouseAction::PlaceComposerCursor,
+                position,
+                ..
+            } => {
+                let changed = self.fullscreen.update_composer_selection(position);
+                if self.config.tui_copy_on_select
+                    && let Some(text) = self.fullscreen.selected_text()
+                    && !text.is_empty()
+                {
+                    self.copy_fullscreen_text(&text);
                 }
                 changed
             }
@@ -421,4 +478,21 @@ impl App {
         };
         result.interaction_changed || changed
     }
+
+    fn copy_fullscreen_text(&mut self, text: &str) -> bool {
+        if text.is_empty() {
+            return false;
+        }
+        match self.chat_widget.copy_fullscreen_selection(text) {
+            Ok(()) => self.fullscreen.copy_toast.show(text.chars().count()),
+            Err(err) => self
+                .chat_widget
+                .add_error_message(format!("Failed to copy selection: {err}")),
+        }
+        true
+    }
 }
+
+#[cfg(test)]
+#[path = "fullscreen_interaction_tests.rs"]
+mod tests;

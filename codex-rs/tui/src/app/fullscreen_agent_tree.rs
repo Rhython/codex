@@ -5,6 +5,7 @@ use super::fullscreen_mouse::InteractionLayer;
 use super::fullscreen_mouse::MouseAction;
 use super::fullscreen_mouse::MouseHitRegion;
 use super::fullscreen_mouse::MouseScrollTarget;
+use crate::status_indicator_widget::fmt_elapsed_compact;
 use codex_protocol::ThreadId;
 use ratatui::buffer::Buffer;
 use ratatui::layout::Rect;
@@ -29,12 +30,15 @@ pub(crate) enum AgentTreeStatus {
 }
 
 impl AgentTreeStatus {
-    fn label(self) -> &'static str {
+    fn label(self, elapsed: Option<Duration>) -> String {
         match self {
-            Self::Working => "● Working",
-            Self::NeedsInput => "! Needs input",
-            Self::Ready => "○ Ready",
-            Self::Finished => "✓ Finished",
+            Self::Working => elapsed.map_or_else(
+                || "● Working".to_string(),
+                |elapsed| format!("● Working ({})", fmt_elapsed_compact(elapsed.as_secs())),
+            ),
+            Self::NeedsInput => "! Needs input".to_string(),
+            Self::Ready => "○ Ready".to_string(),
+            Self::Finished => "✓ Finished".to_string(),
         }
     }
 }
@@ -45,6 +49,7 @@ pub(crate) struct AgentTreeRow {
     pub(crate) agent_path: String,
     pub(crate) depth: usize,
     pub(crate) status: AgentTreeStatus,
+    pub(crate) elapsed: Option<Duration>,
     pub(crate) is_selected: bool,
     pub(crate) is_expanded: bool,
     pub(crate) descendant_count: usize,
@@ -56,6 +61,7 @@ struct AgentTreeNode {
     thread_id: ThreadId,
     path: String,
     status: AgentTreeStatus,
+    elapsed: Option<Duration>,
     is_primary: bool,
     is_selected: bool,
 }
@@ -111,6 +117,7 @@ impl FullscreenAgentTreeState {
                 } else {
                     AgentTreeStatus::Ready
                 };
+                let status = status_for(thread_id, base_status);
                 AgentTreeNode {
                     thread_id,
                     path: if is_primary {
@@ -123,7 +130,12 @@ impl FullscreenAgentTreeState {
                             .or_else(|| entry.agent_nickname.clone())
                             .unwrap_or_else(|| thread_id.to_string())
                     },
-                    status: status_for(thread_id, base_status),
+                    status,
+                    elapsed: if status == AgentTreeStatus::Working {
+                        navigation.running_elapsed_at(thread_id, now)
+                    } else {
+                        None
+                    },
                     is_primary,
                     is_selected: displayed_thread_id == Some(thread_id),
                 }
@@ -166,6 +178,15 @@ impl FullscreenAgentTreeState {
             .filter_map(|state| state.deadline)
             .filter(|deadline| *deadline > now)
             .min();
+        if nodes
+            .iter()
+            .any(|node| node.status == AgentTreeStatus::Working)
+        {
+            let next_elapsed_tick = now + Duration::from_secs(1);
+            self.next_deadline = Some(self.next_deadline.map_or(next_elapsed_tick, |deadline| {
+                deadline.min(next_elapsed_tick)
+            }));
+        }
 
         let retained = nodes
             .iter()
@@ -242,6 +263,7 @@ impl FullscreenAgentTreeState {
             agent_path: node.path.clone(),
             depth,
             status: node.status,
+            elapsed: node.elapsed,
             is_selected: node.is_selected,
             is_expanded: expanded,
             descendant_count: descendants.len(),
@@ -342,11 +364,12 @@ pub(crate) fn render_agent_tree(
         } else {
             row.status
         };
+        let status_label = status.label(row.elapsed);
         let fixed_width = UnicodeWidthStr::width(prefix)
             + UnicodeWidthStr::width(branch.as_str())
             + UnicodeWidthStr::width(disclosure)
             + UnicodeWidthStr::width(count.as_str())
-            + UnicodeWidthStr::width(status.label())
+            + UnicodeWidthStr::width(status_label.as_str())
             + 1;
         let label = truncate_tail(
             &row.agent_path,
@@ -355,7 +378,7 @@ pub(crate) fn render_agent_tree(
         let left = format!("{prefix}{branch}{disclosure}{label}{count}");
         let padding = usize::from(area.width)
             .saturating_sub(UnicodeWidthStr::width(left.as_str()))
-            .saturating_sub(UnicodeWidthStr::width(status.label()));
+            .saturating_sub(UnicodeWidthStr::width(status_label.as_str()));
         let line = Line::from(vec![
             if row.is_selected {
                 left.cyan().bold()
@@ -364,9 +387,9 @@ pub(crate) fn render_agent_tree(
             },
             " ".repeat(padding).into(),
             match status {
-                AgentTreeStatus::Working => status.label().green(),
-                AgentTreeStatus::NeedsInput => status.label().cyan().bold(),
-                AgentTreeStatus::Ready | AgentTreeStatus::Finished => status.label().dim(),
+                AgentTreeStatus::Working => status_label.green(),
+                AgentTreeStatus::NeedsInput => status_label.cyan().bold(),
+                AgentTreeStatus::Ready | AgentTreeStatus::Finished => status_label.dim(),
             },
         ]);
         line.render(Rect::new(area.x, y, area.width, 1), buf);

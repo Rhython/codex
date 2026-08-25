@@ -25,7 +25,6 @@ pub(crate) enum OutputBlockKind {
     Exec,
     Mcp,
     Search,
-    Patch,
     Hook,
     Collaboration,
     Tool,

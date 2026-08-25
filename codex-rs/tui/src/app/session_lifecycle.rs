@@ -657,7 +657,11 @@ impl App {
         self.recap.seed_from_progress(recap_progress, now);
         self.schedule_recap_check(thread_id, now);
 
+        let target_agent_turn_elapsed = self.agent_navigation.running_elapsed(thread_id);
         self.render_thread_snapshot(tui, app_server, thread_id, snapshot, !is_replay_only)?;
+        if let Some(elapsed) = target_agent_turn_elapsed {
+            self.chat_widget.restore_agent_turn_elapsed(elapsed);
+        }
         if is_replay_only
             && self
                 .thread_event_channels

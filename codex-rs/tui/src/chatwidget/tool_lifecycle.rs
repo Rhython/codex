@@ -8,16 +8,8 @@ use crate::history_cell::OutputBlockLifecycle;
 use codex_utils_path_uri::LegacyAppPathString;
 
 impl ChatWidget {
-    pub(super) fn on_patch_apply_begin(
-        &mut self,
-        call_id: String,
-        changes: HashMap<PathBuf, FileChange>,
-    ) {
-        self.add_to_history(history_cell::new_patch_event_with_id(
-            call_id,
-            changes,
-            &self.config.cwd,
-        ));
+    pub(super) fn on_patch_apply_begin(&mut self, changes: HashMap<PathBuf, FileChange>) {
+        self.add_to_history(history_cell::new_patch_event(changes, &self.config.cwd));
     }
 
     pub(super) fn on_view_image_tool_call(&mut self, path: LegacyAppPathString) {
@@ -162,10 +154,7 @@ impl ChatWidget {
 
     pub(crate) fn handle_file_change_completed_now(&mut self, item: ThreadItem) {
         let ThreadItem::FileChange {
-            id,
-            changes,
-            status,
-            ..
+            changes, status, ..
         } = item
         else {
             return;
@@ -185,7 +174,6 @@ impl ChatWidget {
             }
         };
         self.add_to_history(history_cell::new_patch_completion_event(
-            id,
             file_update_changes_to_display(changes),
             &self.config.cwd,
             lifecycle,

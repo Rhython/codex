@@ -276,29 +276,6 @@ fn fallback_output_descriptor(
             };
             Some((OutputBlockKind::Exec, lifecycle, summary))
         }
-        ThreadItem::FileChange {
-            changes, status, ..
-        } => {
-            let lifecycle = match status {
-                codex_app_server_protocol::PatchApplyStatus::InProgress => {
-                    OutputBlockLifecycle::Running
-                }
-                codex_app_server_protocol::PatchApplyStatus::Completed => {
-                    OutputBlockLifecycle::Succeeded
-                }
-                codex_app_server_protocol::PatchApplyStatus::Failed => {
-                    OutputBlockLifecycle::Failed { exit_code: None }
-                }
-                codex_app_server_protocol::PatchApplyStatus::Declined => {
-                    OutputBlockLifecycle::Cancelled
-                }
-            };
-            Some((
-                OutputBlockKind::Patch,
-                lifecycle,
-                format!("Updated {} files", changes.len()),
-            ))
-        }
         ThreadItem::McpToolCall {
             server,
             tool,

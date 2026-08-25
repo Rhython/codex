@@ -1223,6 +1223,17 @@ impl BottomPane {
         self.request_redraw();
     }
 
+    pub(crate) fn restore_task_elapsed(&mut self, elapsed: Duration) {
+        if !self.is_task_running {
+            return;
+        }
+        self.ensure_status_indicator();
+        if let Some(status) = self.status.as_mut() {
+            status.restore_elapsed(elapsed);
+            self.request_redraw();
+        }
+    }
+
     pub(crate) fn set_queue_submissions(&mut self, queue_submissions: bool) {
         self.composer.set_queue_submissions(queue_submissions);
     }
@@ -2101,6 +2112,16 @@ impl BottomPane {
             area.width,
             composer_height,
         ))
+    }
+
+    pub(crate) fn fullscreen_composer_textarea_area(
+        &self,
+        area: Rect,
+        composer_right_reserve: u16,
+    ) -> Option<Rect> {
+        let composer_area = self.fullscreen_composer_area(area, composer_right_reserve)?;
+        self.composer
+            .fullscreen_textarea_rect(composer_area, composer_right_reserve)
     }
 
     pub(crate) fn fullscreen_popup_rows(&self) -> Vec<FullscreenPopupRowHit> {

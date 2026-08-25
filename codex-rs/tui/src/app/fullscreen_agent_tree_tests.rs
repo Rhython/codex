@@ -61,6 +61,39 @@ fn tree_uses_path_hierarchy_and_fold_state() {
 }
 
 #[test]
+fn working_rows_show_elapsed_time_without_resetting_on_repeated_updates() {
+    let (mut navigation, main, parent, _) = navigation_with_tree();
+    let start = Instant::now();
+    navigation.mark_stopped(parent);
+    navigation.mark_running_at(parent, start);
+    navigation.mark_running_at(parent, start + Duration::from_secs(5));
+    let mut state = FullscreenAgentTreeState::default();
+
+    let rows = state.rows_at(
+        &navigation,
+        Some(main),
+        Some(main),
+        &mut |_, status| status,
+        start + Duration::from_secs(65),
+    );
+    let parent_row = rows
+        .iter()
+        .find(|row| row.thread_id == parent)
+        .expect("parent row");
+
+    assert_eq!(parent_row.elapsed, Some(Duration::from_secs(65)));
+    let area = Rect::new(0, 0, /*width*/ 50, /*height*/ 1);
+    let mut buffer = Buffer::empty(area);
+    render_agent_tree(std::slice::from_ref(parent_row), area, 0, &mut buffer);
+    let rendered = buffer
+        .content()
+        .iter()
+        .map(ratatui::buffer::Cell::symbol)
+        .collect::<String>();
+    insta::assert_snapshot!(rendered);
+}
+
+#[test]
 fn finished_selection_restarts_the_full_retention_window() {
     let (mut navigation, main, parent, child) = navigation_with_tree();
     navigation.mark_stopped(parent);
