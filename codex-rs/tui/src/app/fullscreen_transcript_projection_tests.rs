@@ -11,7 +11,7 @@ use crate::history_cell::PlainHistoryCell;
 use crate::history_cell::StructuredOutputHistoryCell;
 use crate::history_cell::UserHistoryCell;
 use crate::history_cell::new_patch_completion_event;
-use crate::history_cell::new_patch_event_with_id;
+use crate::history_cell::new_patch_event;
 use pretty_assertions::assert_eq;
 use ratatui::style::Modifier;
 use std::collections::HashMap;
@@ -188,7 +188,7 @@ fn later_lifecycle_fragment_replaces_prior_fullscreen_block() {
 }
 
 #[test]
-fn patch_completion_replaces_running_block_without_inline_success_output() {
+fn file_changes_render_as_ordinary_history_without_output_blocks() {
     let thread_id = ThreadId::new();
     let mut state = FullscreenOutputBlocksState::new(GlobalFoldMode::Auto);
     let changes = HashMap::from([(
@@ -197,14 +197,13 @@ fn patch_completion_replaces_running_block_without_inline_success_output() {
             content: "pub fn added() {}\n".to_string(),
         },
     )]);
-    let started = new_patch_event_with_id("patch-1".to_string(), changes.clone(), Path::new("."));
-    let completed = new_patch_completion_event(
-        "patch-1".to_string(),
-        changes,
-        Path::new("."),
-        OutputBlockLifecycle::Succeeded,
-    );
+    let started = new_patch_event(changes.clone(), Path::new("."));
+    let completed =
+        new_patch_completion_event(changes, Path::new("."), OutputBlockLifecycle::Succeeded);
+    assert!(!started.display_lines(/*width*/ 80).is_empty());
+    assert!(started.fullscreen_output_block().is_none());
     assert!(completed.display_lines(/*width*/ 80).is_empty());
+    assert!(completed.fullscreen_output_block().is_none());
     let cells: Vec<Arc<dyn HistoryCell>> = vec![Arc::new(started), Arc::new(completed)];
 
     let projected = project_fullscreen_transcript(
@@ -219,19 +218,20 @@ fn patch_completion_replaces_running_block_without_inline_success_output() {
         |cell, _, _| cell.display_lines(/*width*/ 80).len(),
     );
 
-    assert_eq!(projected.output_blocks.len(), 1);
-    assert_eq!(
-        projected.output_blocks[0].meta.lifecycle,
-        OutputBlockLifecycle::Succeeded
-    );
-    let text = projected
+    assert!(projected.output_blocks.is_empty());
+    let lines = projected
         .visible_lines(/*scroll_top*/ 0, projected.total_rows)
         .into_iter()
-        .flat_map(|line| line.spans)
-        .map(|span| span.content.into_owned())
-        .collect::<String>();
-    assert!(text.contains("Updated 1 files"));
-    assert!(!text.contains("Applying changes"));
+        .map(|line| {
+            line.spans
+                .into_iter()
+                .map(|span| span.content.into_owned())
+                .collect::<String>()
+        })
+        .collect::<Vec<_>>();
+    let text = lines.join("\n");
+    insta::assert_snapshot!("fullscreen_file_change_ordinary_history", text);
+    assert!(text.contains("src/lib.rs"));
 }
 
 #[test]

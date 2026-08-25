@@ -1,14 +1,7 @@
 use pretty_assertions::assert_eq;
 
 use super::*;
-use crate::diff_model::FileChange;
-use crate::history_cell::FullscreenOutputBlock;
 use crate::history_cell::OutputBlockKind;
-use crate::history_cell::new_patch_completion_event;
-use crate::history_cell::new_patch_event_with_id;
-use std::collections::HashMap;
-use std::path::Path;
-use std::path::PathBuf;
 
 fn meta(key: OutputBlockKey, lifecycle: OutputBlockLifecycle) -> FullscreenOutputBlockMeta {
     FullscreenOutputBlockMeta {
@@ -193,45 +186,4 @@ fn stale_identity_and_short_body_are_not_toggleable() {
         state.presentation(&id, &short),
         Some(ResolvedBlockPresentation::Expanded)
     );
-}
-
-#[test]
-fn narrow_running_and_failed_patch_metadata_remains_toggleable() {
-    let changes = HashMap::from([(
-        PathBuf::from("a.rs"),
-        FileChange::Add {
-            content: format!("let output = \"{}\";", "long-output-".repeat(20)),
-        },
-    )]);
-    let running = new_patch_event_with_id(
-        "patch-running-toggle".to_string(),
-        changes.clone(),
-        Path::new("."),
-    );
-    let failed = new_patch_completion_event(
-        "patch-failed-toggle".to_string(),
-        changes,
-        Path::new("."),
-        OutputBlockLifecycle::Failed { exit_code: None },
-    );
-    let thread_id = ThreadId::from_u128(1);
-    let mut state = FullscreenOutputBlocksState::new(GlobalFoldMode::Auto);
-
-    for cell in [&running, &failed] {
-        let meta = cell.meta();
-        let id = OutputBlockId::new(thread_id, meta.key.clone());
-        let compact = state
-            .presentation(&id, &meta)
-            .expect("matching patch identity");
-
-        assert!(meta.can_expand);
-        assert_eq!(
-            state.toggle(&id, &meta),
-            ToggleOutputBlockResult::Updated(ResolvedBlockPresentation::Expanded)
-        );
-        assert_eq!(
-            state.toggle(&id, &meta),
-            ToggleOutputBlockResult::Updated(compact)
-        );
-    }
 }

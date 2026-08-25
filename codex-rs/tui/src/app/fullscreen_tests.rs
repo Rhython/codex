@@ -1,4 +1,5 @@
 use super::*;
+use crate::app::fullscreen_mouse::MouseRegionBehavior;
 use crossterm::event::KeyModifiers;
 use crossterm::event::MouseEvent;
 use crossterm::event::MouseEventKind;
@@ -127,6 +128,128 @@ async fn fullscreen_folded_output_and_agent_tree_snapshot() {
             Some(MouseAction::ToggleAgentTree(thread_id)) if *thread_id == main_thread_id
         )
     }));
+}
+
+#[tokio::test]
+async fn fullscreen_background_terminal_block_and_copy_toast_snapshot() {
+    let mut app = super::super::test_support::make_test_app().await;
+    app.config.tui_render_mode = codex_protocol::config_types::TuiRenderMode::Fullscreen;
+    let thread_id = ThreadId::new();
+    app.primary_thread_id = Some(thread_id);
+    app.active_thread_id = Some(thread_id);
+    app.transcript_cells = vec![Arc::new(history_cell::new_unified_exec_interaction(
+        "interaction-1".to_string(),
+        Some("python server.py".to_string()),
+        "r\nstatus".to_string(),
+    ))];
+    app.chat_widget.insert_str("select this draft");
+    app.fullscreen.copy_toast.show(/*char_count*/ 148);
+    let area = Rect::new(
+        /*x*/ 0, /*y*/ 0, /*width*/ 80, /*height*/ 16,
+    );
+    let mut buffer = Buffer::empty(area);
+    let mut hit_map = MouseHitMap::new(/*frame_id*/ 1, area.as_size());
+    app.render_fullscreen_chat_content(area, &mut buffer, &mut hit_map);
+    let rendered = fullscreen_buffer_text(&buffer, area);
+
+    insta::assert_snapshot!(
+        "fullscreen_background_terminal_block_and_copy_toast",
+        rendered
+    );
+    assert!(rendered.contains("▸ Interacted with background terminal · python server.py"));
+    assert!(rendered.contains("copied 148 chars to clipboard"));
+    assert!(
+        hit_map
+            .regions()
+            .iter()
+            .any(|region| { matches!(region.action, Some(MouseAction::ToggleOutputBlock(_))) })
+    );
+}
+
+#[tokio::test]
+async fn fullscreen_composer_text_can_be_selected() {
+    let mut app = super::super::test_support::make_test_app().await;
+    app.config.tui_render_mode = codex_protocol::config_types::TuiRenderMode::Fullscreen;
+    app.chat_widget.insert_str("select this draft");
+    let area = Rect::new(
+        /*x*/ 0, /*y*/ 0, /*width*/ 60, /*height*/ 12,
+    );
+    let mut initial_buffer = Buffer::empty(area);
+    let mut initial_hit_map = MouseHitMap::new(/*frame_id*/ 1, area.as_size());
+    let initial =
+        app.render_fullscreen_chat_content(area, &mut initial_buffer, &mut initial_hit_map);
+    let snapshot = initial
+        .composer_snapshot
+        .expect("draft should publish a composer text snapshot");
+    let text_row = snapshot
+        .lines
+        .iter()
+        .position(|line| line.contains("select this draft"))
+        .expect("rendered draft row");
+    let origin = ratatui::layout::Position::new(
+        snapshot.area.x,
+        snapshot
+            .area
+            .y
+            .saturating_add(u16::try_from(text_row).unwrap_or(u16::MAX)),
+    );
+    let focus = ratatui::layout::Position::new(origin.x.saturating_add(5), origin.y);
+    app.fullscreen.composer_snapshot = Some(snapshot);
+    assert!(app.fullscreen.start_composer_selection(origin, focus));
+    assert_eq!(app.fullscreen.selected_text(), Some("select".to_string()));
+
+    let mut selected_buffer = Buffer::empty(area);
+    let mut selected_hit_map = MouseHitMap::new(/*frame_id*/ 2, area.as_size());
+    app.render_fullscreen_chat_content(area, &mut selected_buffer, &mut selected_hit_map);
+    assert!((origin.x..=focus.x).all(|x| {
+        selected_buffer[(x, origin.y)]
+            .modifier
+            .contains(ratatui::style::Modifier::REVERSED)
+    }));
+    assert!(selected_hit_map.regions().iter().any(|region| {
+        region.action.as_ref() == Some(&MouseAction::PlaceComposerCursor)
+            && matches!(region.behavior, MouseRegionBehavior::ClickAndDrag)
+    }));
+}
+
+#[tokio::test]
+async fn fullscreen_composer_selection_does_not_copy_wide_character_continuation_cells() {
+    let mut app = super::super::test_support::make_test_app().await;
+    app.config.tui_render_mode = codex_protocol::config_types::TuiRenderMode::Fullscreen;
+    app.chat_widget.insert_str("输入框选中复制");
+    let area = Rect::new(
+        /*x*/ 0, /*y*/ 0, /*width*/ 60, /*height*/ 12,
+    );
+    let mut buffer = Buffer::empty(area);
+    let mut hit_map = MouseHitMap::new(/*frame_id*/ 1, area.as_size());
+    let render = app.render_fullscreen_chat_content(area, &mut buffer, &mut hit_map);
+    let snapshot = render
+        .composer_snapshot
+        .expect("draft should publish a composer text snapshot");
+    let text_row = snapshot
+        .lines
+        .iter()
+        .position(|line| line.contains("输入框选中复制"))
+        .expect("rendered draft row");
+    let origin = ratatui::layout::Position::new(
+        snapshot.area.x,
+        snapshot
+            .area
+            .y
+            .saturating_add(u16::try_from(text_row).unwrap_or(u16::MAX)),
+    );
+    let selected_width = u16::try_from(UnicodeWidthStr::width("输入框选中")).unwrap_or(u16::MAX);
+    let focus = ratatui::layout::Position::new(
+        origin.x.saturating_add(selected_width.saturating_sub(1)),
+        origin.y,
+    );
+    app.fullscreen.composer_snapshot = Some(snapshot);
+
+    assert!(app.fullscreen.start_composer_selection(origin, focus));
+    assert_eq!(
+        app.fullscreen.selected_text(),
+        Some("输入框选中".to_string())
+    );
 }
 
 #[tokio::test]

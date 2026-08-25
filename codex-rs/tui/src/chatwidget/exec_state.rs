@@ -34,13 +34,19 @@ impl UnifiedExecWaitState {
 
 #[derive(Clone, Debug)]
 pub(super) struct UnifiedExecWaitStreak {
+    pub(super) item_id: String,
     pub(super) process_id: String,
     pub(super) command_display: Option<String>,
 }
 
 impl UnifiedExecWaitStreak {
-    pub(super) fn new(process_id: String, command_display: Option<String>) -> Self {
+    pub(super) fn new(
+        item_id: String,
+        process_id: String,
+        command_display: Option<String>,
+    ) -> Self {
         Self {
+            item_id,
             process_id,
             command_display: command_display.filter(|display| !display.is_empty()),
         }

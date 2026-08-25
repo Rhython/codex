@@ -10,7 +10,12 @@ impl ChatWidget {
         let Some(wait) = self.unified_exec_wait_streak.take() else {
             return;
         };
-        let cell = history_cell::new_unified_exec_interaction(wait.command_display, String::new());
+        self.transcript.needs_final_message_separator = true;
+        let cell = history_cell::new_unified_exec_interaction(
+            wait.item_id,
+            wait.command_display,
+            String::new(),
+        );
         self.app_event_tx
             .send(AppEvent::InsertHistoryCell(Box::new(cell)));
         self.restore_reasoning_status_header();
@@ -71,7 +76,12 @@ impl ChatWidget {
         }
     }
 
-    pub(super) fn on_terminal_interaction(&mut self, process_id: String, stdin: String) {
+    pub(super) fn on_terminal_interaction(
+        &mut self,
+        item_id: String,
+        process_id: String,
+        stdin: String,
+    ) {
         if !self.bottom_pane.is_task_running() {
             return;
         }
@@ -106,12 +116,18 @@ impl ChatWidget {
                 }
                 Some(_) => {
                     self.flush_unified_exec_wait_streak();
-                    self.unified_exec_wait_streak =
-                        Some(UnifiedExecWaitStreak::new(process_id, command_display));
+                    self.unified_exec_wait_streak = Some(UnifiedExecWaitStreak::new(
+                        item_id,
+                        process_id,
+                        command_display,
+                    ));
                 }
                 None => {
-                    self.unified_exec_wait_streak =
-                        Some(UnifiedExecWaitStreak::new(process_id, command_display));
+                    self.unified_exec_wait_streak = Some(UnifiedExecWaitStreak::new(
+                        item_id,
+                        process_id,
+                        command_display,
+                    ));
                 }
             }
             self.request_redraw();
@@ -124,6 +140,7 @@ impl ChatWidget {
                 self.flush_unified_exec_wait_streak();
             }
             self.add_to_history(history_cell::new_unified_exec_interaction(
+                item_id,
                 command_display,
                 stdin,
             ));

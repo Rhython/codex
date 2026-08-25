@@ -621,40 +621,63 @@ fn session_configured_event(model: &str) -> ThreadSessionState {
 
 #[test]
 fn unified_exec_interaction_cell_renders_input() {
-    let input = (1..=16).map(|line| format!("line {line}\n")).collect();
-    let cell = new_unified_exec_interaction(Some("cat".to_string()), input);
-    let lines = render_lines(&cell.display_lines(/*width*/ 80));
-    assert_eq!(lines, render_transcript(&cell));
-    insta::assert_snapshot!(lines.join("\n"), @"
-    ↳ Interacted with background terminal · cat
-      └ line 1
-        line 2
-        line 3
-        line 4
-        line 5
-        line 6
-        line 7
-        line 8
-        line 9
-        line 10
-        line 11
-        line 12
-        line 13
-        line 14
-        line 15
-        line 16
-    ");
+    let cell = new_unified_exec_interaction(
+        "interaction-1".to_string(),
+        Some("echo hello".to_string()),
+        "ls\npwd".to_string(),
+    );
+    let lines = render_transcript(&cell);
+    assert_eq!(
+        lines,
+        vec![
+            "↳ Interacted with background terminal · echo hello",
+            "  └ ls",
+            "    pwd",
+        ],
+    );
 }
 
 #[test]
 fn unified_exec_interaction_cell_renders_wait() {
-    let cell = new_unified_exec_interaction(/*command_display*/ None, String::new());
+    let cell = new_unified_exec_interaction(
+        "wait-1".to_string(),
+        /*command_display*/ None,
+        String::new(),
+    );
     let lines = render_transcript(&cell);
     assert_eq!(lines, vec!["• Waited for background terminal"]);
 }
 
 #[test]
-fn final_message_separator_preserves_runtime_metrics_for_short_turns() {
+fn unified_exec_interaction_cell_is_fullscreen_foldable() {
+    let cell = new_unified_exec_interaction(
+        "interaction-1".to_string(),
+        Some("python server.py".to_string()),
+        "r\nstatus".to_string(),
+    );
+    let block = cell
+        .fullscreen_output_block()
+        .expect("stdin interaction should be a fullscreen output block");
+
+    assert_eq!(
+        block.meta(),
+        FullscreenOutputBlockMeta {
+            key: OutputBlockKey::new(OutputBlockKind::Exec, "interaction-1"),
+            lifecycle: OutputBlockLifecycle::Succeeded,
+            can_expand: true,
+            available_body_lines: 2,
+            permanently_omitted_lines: 0,
+            user_initiated: false,
+        }
+    );
+    assert_eq!(
+        render_lines(&block.body(/*width*/ 80, 0..2)),
+        vec!["  └ r", "    status"]
+    );
+}
+
+#[test]
+fn final_message_separator_hides_short_worked_label_and_includes_runtime_metrics() {
     let summary = RuntimeMetricsSummary {
         tool_calls: RuntimeMetricTotals {
             count: 3,
@@ -1178,7 +1201,11 @@ fn prefixed_wrapped_history_cell_does_not_split_url_like_token() {
 #[test]
 fn unified_exec_interaction_cell_does_not_split_url_like_stdin_token() {
     let url_like = "example.test/api/v1/projects/alpha-team/releases/2026-02-17/builds/1234567890";
-    let cell = UnifiedExecInteractionCell::new(Some("true".to_string()), url_like.to_string());
+    let cell = UnifiedExecInteractionCell::new(
+        "interaction-1".to_string(),
+        Some("true".to_string()),
+        url_like.to_string(),
+    );
     let rendered = render_lines(&cell.display_lines(/*width*/ 24));
 
     assert_eq!(
@@ -1232,6 +1259,7 @@ fn prefixed_wrapped_history_cell_height_matches_wrapped_rendering() {
 fn unified_exec_interaction_cell_height_matches_wrapped_rendering() {
     let url_like = "example.test/api/v1/projects/alpha-team/releases/2026-02-17/builds/1234567890/artifacts/reports/performance/summary/detail/with/a/very/long/path";
     let cell: Box<dyn HistoryCell> = Box::new(UnifiedExecInteractionCell::new(
+        "interaction-1".to_string(),
         Some("true".to_string()),
         url_like.to_string(),
     ));

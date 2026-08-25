@@ -1,17 +1,21 @@
 //! Background terminal interaction and process-summary history cells.
 
+use std::ops::Range;
+
 use super::*;
 use crate::width::display_width;
 
 #[derive(Debug)]
 pub(crate) struct UnifiedExecInteractionCell {
+    item_id: String,
     command_display: Option<String>,
     stdin: String,
 }
 
 impl UnifiedExecInteractionCell {
-    pub(crate) fn new(command_display: Option<String>, stdin: String) -> Self {
+    pub(crate) fn new(item_id: String, command_display: Option<String>, stdin: String) -> Self {
         Self {
+            item_id,
             command_display,
             stdin,
         }
@@ -94,13 +98,86 @@ impl HistoryCell for UnifiedExecInteractionCell {
         out.extend(raw_lines_from_source(&self.stdin));
         out
     }
+
+    fn fullscreen_output_block(&self) -> Option<&dyn FullscreenOutputBlock> {
+        (!self.stdin.is_empty()).then_some(self)
+    }
+}
+
+impl FullscreenOutputBlock for UnifiedExecInteractionCell {
+    fn meta(&self) -> FullscreenOutputBlockMeta {
+        let mut meta = FullscreenOutputBlockMeta::new(
+            OutputBlockKey::new(OutputBlockKind::Exec, self.item_id.clone()),
+            OutputBlockLifecycle::Succeeded,
+            self.stdin.lines().count(),
+            /*permanently_omitted_lines*/ 0,
+            /*user_initiated*/ false,
+        );
+        // Even one input line is detail hidden by the header-only compact projection.
+        meta.can_expand = true;
+        meta
+    }
+
+    fn header(&self, width: u16, disclosure: OutputBlockDisclosure) -> Line<'static> {
+        let prefix_width =
+            2usize.saturating_add(unicode_width::UnicodeWidthStr::width(disclosure.marker()));
+        let mut summary = "Interacted with background terminal".to_string();
+        if let Some(command) = self
+            .command_display
+            .as_ref()
+            .filter(|command| !command.is_empty())
+        {
+            summary.push_str(" · ");
+            summary.push_str(command);
+        }
+        let summary = sanitize_and_truncate_output_summary(
+            &summary,
+            width.saturating_sub(u16::try_from(prefix_width).unwrap_or(u16::MAX)),
+        );
+        vec![
+            "●".green(),
+            " ".into(),
+            disclosure.marker().dim(),
+            summary.bold(),
+        ]
+        .into()
+    }
+
+    fn preview(&self, width: u16, max_lines: usize) -> Vec<Line<'static>> {
+        let line_count = self.stdin.lines().count();
+        self.body(width, line_count.saturating_sub(max_lines)..line_count)
+    }
+
+    fn body(&self, _width: u16, range: Range<usize>) -> Vec<Line<'static>> {
+        let line_count = self.stdin.lines().count();
+        let start = range.start.min(line_count);
+        let end = range.end.min(line_count).max(start);
+        self.stdin
+            .lines()
+            .skip(start)
+            .take(end.saturating_sub(start))
+            .enumerate()
+            .map(|(index, line)| {
+                vec![
+                    if start == 0 && index == 0 {
+                        "  └ ".dim()
+                    } else {
+                        "    ".into()
+                    },
+                    line.to_string().into(),
+                ]
+                .into()
+            })
+            .collect()
+    }
 }
 
 pub(crate) fn new_unified_exec_interaction(
+    item_id: String,
     command_display: Option<String>,
     stdin: String,
 ) -> UnifiedExecInteractionCell {
-    UnifiedExecInteractionCell::new(command_display, stdin)
+    UnifiedExecInteractionCell::new(item_id, command_display, stdin)
 }
 
 #[derive(Debug)]

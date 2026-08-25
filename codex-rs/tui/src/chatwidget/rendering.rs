@@ -229,6 +229,21 @@ impl ChatWidget {
             .fullscreen_composer_area(content_area, self.ambient_pet_wrap_reserved_cols())
     }
 
+    pub(crate) fn fullscreen_composer_textarea_area(&self, bottom_area: Rect) -> Option<Rect> {
+        let content_area = Rect::new(
+            bottom_area.x,
+            bottom_area.y.saturating_add(1),
+            bottom_area.width,
+            bottom_area.height.saturating_sub(1),
+        );
+        self.bottom_pane
+            .fullscreen_composer_textarea_area(content_area, self.ambient_pet_wrap_reserved_cols())
+    }
+
+    pub(crate) fn fullscreen_composer_has_text(&self) -> bool {
+        !self.bottom_pane.composer_text().is_empty()
+    }
+
     pub(crate) fn fullscreen_popup_rows(&self) -> Vec<crate::bottom_pane::FullscreenPopupRowHit> {
         self.bottom_pane.fullscreen_popup_rows()
     }

@@ -135,6 +135,23 @@ impl ChatWidget {
         self.request_redraw();
     }
 
+    pub(crate) fn restore_agent_turn_elapsed(&mut self, elapsed: Duration) {
+        if !self.turn_lifecycle.agent_turn_running {
+            return;
+        }
+        let now = Instant::now();
+        let restored_started_at = now.checked_sub(elapsed).unwrap_or(now);
+        if self
+            .turn_lifecycle
+            .goal_status_active_turn_started_at
+            .is_none_or(|started_at| restored_started_at < started_at)
+        {
+            self.turn_lifecycle
+                .restore_running(/*running*/ true, restored_started_at);
+        }
+        self.bottom_pane.restore_task_elapsed(elapsed);
+    }
+
     pub(super) fn on_task_complete(
         &mut self,
         last_agent_message: Option<String>,

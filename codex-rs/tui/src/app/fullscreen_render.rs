@@ -18,6 +18,7 @@ use super::fullscreen_transcript_projection::FullscreenTranscriptProjection;
 use super::fullscreen_transcript_projection::project_fullscreen_transcript;
 use super::*;
 use ratatui::buffer::Buffer;
+use ratatui::buffer::CellWidth;
 use ratatui::layout::Alignment;
 use ratatui::layout::Size;
 use ratatui::style::Stylize;
@@ -55,6 +56,7 @@ impl App {
             self.fullscreen.bottom_area = Some(content_render.bottom_area);
             self.fullscreen.scrollbar = content_render.scrollbar;
             self.fullscreen.transcript_snapshot = Some(content_render.transcript_snapshot);
+            self.fullscreen.composer_snapshot = content_render.composer_snapshot;
         }
         if self.fullscreen.present_hit_map(hit_map) {
             tui.frame_requester().schedule_frame();
@@ -63,6 +65,9 @@ impl App {
             tui.frame_requester().schedule_frame_in(delay);
         }
         if let Some(delay) = self.fullscreen.agent_tree.next_deadline_delay() {
+            tui.frame_requester().schedule_frame_in(delay);
+        }
+        if let Some(delay) = self.fullscreen.copy_toast.next_deadline_delay() {
             tui.frame_requester().schedule_frame_in(delay);
         }
         Ok(rendered_area)
@@ -378,12 +383,36 @@ impl App {
             InteractionLayer::Composer,
             MouseScrollTarget::Transcript,
         ));
-        if let Some(composer_area) = self.chat_widget.fullscreen_composer_hit_area(bottom_area) {
-            hit_map.push(MouseHitRegion::click(
-                composer_area,
+        let composer_area = self.chat_widget.fullscreen_composer_hit_area(bottom_area);
+        let composer_snapshot = self
+            .chat_widget
+            .fullscreen_composer_textarea_area(bottom_area)
+            .filter(|_| self.chat_widget.fullscreen_composer_has_text())
+            .map(|area| fullscreen_text_snapshot(area, buf));
+        if let (Some(selection), Some(snapshot)) = (
+            self.fullscreen.composer_selection,
+            composer_snapshot.as_ref(),
+        ) {
+            render_fullscreen_selection(selection, snapshot, buf);
+        }
+        if let Some(textarea_area) = composer_snapshot.as_ref().map(|snapshot| snapshot.area) {
+            hit_map.push(MouseHitRegion::click_and_drag(
+                textarea_area,
                 InteractionLayer::Composer,
                 MouseAction::PlaceComposerCursor,
             ));
+        } else if let Some(textarea_area) = self
+            .chat_widget
+            .fullscreen_composer_textarea_area(bottom_area)
+        {
+            hit_map.push(MouseHitRegion::click(
+                textarea_area,
+                InteractionLayer::Composer,
+                MouseAction::PlaceComposerCursor,
+            ));
+        }
+        if let Some(composer_area) = composer_area {
+            self.fullscreen.copy_toast.render(composer_area, area, buf);
         }
         let popup_rows = self.chat_widget.fullscreen_popup_rows();
         if self.chat_widget.fullscreen_bottom_mouse_active() {
@@ -428,7 +457,28 @@ impl App {
             bottom_area,
             scrollbar,
             transcript_snapshot,
+            composer_snapshot,
         }
+    }
+}
+
+fn fullscreen_text_snapshot(area: Rect, buf: &Buffer) -> FullscreenTranscriptSnapshot {
+    let lines = (area.y..area.bottom())
+        .map(|y| {
+            let mut line = String::new();
+            let mut x = area.x;
+            while x < area.right() {
+                let cell = &buf[(x, y)];
+                line.push_str(cell.symbol());
+                x = x.saturating_add(cell.cell_width().max(1));
+            }
+            line.trim_end().to_string()
+        })
+        .collect();
+    FullscreenTranscriptSnapshot {
+        area,
+        scroll_top: 0,
+        lines,
     }
 }
 
