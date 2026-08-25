@@ -10,6 +10,8 @@ use codex_protocol::permissions::FileSystemSandboxEntry;
 use codex_protocol::permissions::FileSystemSpecialPath;
 use codex_protocol::permissions::NetworkSandboxPolicy;
 use pretty_assertions::assert_eq;
+use std::time::SystemTime;
+use std::time::UNIX_EPOCH;
 
 #[tokio::test]
 async fn resumed_initial_messages_render_history() {
@@ -1562,6 +1564,35 @@ async fn replayed_in_progress_turn_marks_task_running() {
             );
         }
     }
+}
+
+#[tokio::test]
+async fn replayed_in_progress_turn_preserves_server_elapsed_time() {
+    let (mut chat, _rx, _op_rx) = make_chatwidget_manual(/*model_override*/ None).await;
+    let now = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .expect("system clock should be after Unix epoch")
+        .as_secs();
+    let started_at = i64::try_from(now.saturating_sub(75)).expect("test timestamp should fit i64");
+    let mut turn = app_server_turn(
+        "turn-1",
+        AppServerTurnStatus::InProgress,
+        /*duration_ms*/ None,
+        /*error*/ None,
+    );
+    turn.started_at = Some(started_at);
+
+    chat.replay_thread_turns(vec![turn], ReplayKind::ThreadSnapshot);
+
+    let elapsed = chat
+        .bottom_pane
+        .status_widget()
+        .expect("status indicator should be visible")
+        .elapsed_seconds();
+    assert!(
+        (75..=77).contains(&elapsed),
+        "expected replayed timer near 75s, got {elapsed}s"
+    );
 }
 
 #[tokio::test]

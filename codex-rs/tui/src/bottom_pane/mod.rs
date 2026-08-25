@@ -1200,34 +1200,42 @@ impl BottomPane {
     // esc_backtrack_hint_visible removed; hints are controlled internally.
 
     pub fn set_task_running(&mut self, running: bool) {
-        let was_running = self.is_task_running;
-        self.is_task_running = running;
-        self.composer.set_task_running(running);
-
         if running {
-            if !was_running {
-                self.status_timer.reset(Duration::ZERO);
-                if self.status.is_none() {
-                    self.status = Some(StatusIndicatorWidget::new(
-                        self.app_event_tx.clone(),
-                        self.frame_requester.clone(),
-                        self.animations_enabled,
-                    ));
-                }
-                if let Some(status) = self.status.as_mut() {
-                    status.set_interrupt_hint_visible(/*visible*/ true);
-                    status.set_interrupt_binding(
-                        self.keymap
-                            .primary_hint(KeymapContext::Chat, "interrupt_turn"),
-                    );
-                }
-                self.sync_status_inline_message();
-                self.request_redraw();
-            }
-        } else {
-            // Hide the status indicator when a task completes, but keep other modal views.
-            self.hide_status_indicator();
+            self.start_task(Duration::ZERO);
+            return;
         }
+        self.is_task_running = false;
+        self.composer.set_task_running(/*running*/ false);
+        // Hide the status indicator when a task completes, but keep other modal views.
+        self.hide_status_indicator();
+    }
+
+    pub(crate) fn start_task(&mut self, elapsed: Duration) {
+        let was_running = self.is_task_running;
+        self.is_task_running = true;
+        self.composer.set_task_running(/*running*/ true);
+        if was_running {
+            return;
+        }
+        if self.status.is_none() {
+            self.status = Some(
+                StatusIndicatorWidget::new(
+                    self.app_event_tx.clone(),
+                    self.frame_requester.clone(),
+                    self.animations_enabled,
+                )
+                .with_elapsed(elapsed),
+            );
+        }
+        if let Some(status) = self.status.as_mut() {
+            status.set_interrupt_hint_visible(/*visible*/ true);
+            status.set_interrupt_binding(
+                self.keymap
+                    .primary_hint(KeymapContext::Chat, "interrupt_turn"),
+            );
+        }
+        self.sync_status_inline_message();
+        self.request_redraw();
     }
 
     pub(crate) fn set_queue_submissions(&mut self, queue_submissions: bool) {

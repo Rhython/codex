@@ -1,6 +1,7 @@
 //! Frame composition for the fullscreen conversation surface.
 
 use super::fullscreen::FullscreenContentRender;
+use super::fullscreen::FullscreenTranscriptLayoutCacheKey;
 use super::fullscreen::FullscreenTranscriptSnapshot;
 use super::fullscreen::register_fullscreen_link_regions;
 use super::fullscreen::render_fullscreen_scrollbar;
@@ -15,6 +16,7 @@ use super::fullscreen_mouse::MouseAction;
 use super::fullscreen_mouse::MouseHitMap;
 use super::fullscreen_mouse::MouseHitRegion;
 use super::fullscreen_mouse::MouseScrollTarget;
+use super::fullscreen_transcript_projection::FullscreenTranscriptProjection;
 use super::fullscreen_transcript_projection::project_fullscreen_transcript;
 use super::*;
 use ratatui::buffer::Buffer;
@@ -24,6 +26,7 @@ use ratatui::text::Line;
 use ratatui::widgets::Clear;
 use ratatui::widgets::Paragraph;
 use ratatui::widgets::Widget;
+use std::sync::Arc;
 
 impl App {
     pub(super) fn render_fullscreen_chat_frame(
@@ -92,32 +95,58 @@ impl App {
             }
         };
         let active_cell = self.chat_widget.fullscreen_active_cell();
-        let output_blocks = &mut self.fullscreen.output_blocks;
-        let height_cache = &mut self.fullscreen.height_cache;
-        let projection = project_fullscreen_transcript(
-            &self.transcript_cells,
-            &self.transcript_entry_ids,
-            active_cell,
-            active_entry_id.as_ref(),
-            thread_id,
-            history_width,
+        let layout_cache_key = FullscreenTranscriptLayoutCacheKey {
+            width: history_width,
             render_mode,
-            output_blocks,
-            |cell, is_active, entry_id| {
-                if is_active || !cell.has_stable_transcript_height() {
-                    return cell
-                        .display_lines_for_mode(history_width, render_mode)
-                        .len();
-                }
-                if !height_cache.contains_key(entry_id) && height_cache.len() >= 16_384 {
-                    height_cache.clear();
-                }
-                *height_cache.entry(entry_id.clone()).or_insert_with(|| {
-                    cell.display_lines_for_mode(history_width, render_mode)
-                        .len()
-                })
-            },
-        );
+            thread_id,
+            output_revision: thread_id
+                .map(|thread_id| self.fullscreen.output_blocks.revision(thread_id))
+                .unwrap_or_default(),
+        };
+        let cached_layout = if active_cell.is_none() {
+            self.fullscreen
+                .transcript_layout_cache
+                .as_ref()
+                .filter(|(key, _)| *key == layout_cache_key)
+                .map(|(_, layout)| Arc::clone(layout))
+        } else {
+            None
+        };
+        let projection = if let Some(layout) = cached_layout {
+            FullscreenTranscriptProjection::from_cached_layout(layout, &self.transcript_cells)
+        } else {
+            let output_blocks = &mut self.fullscreen.output_blocks;
+            let height_cache = &mut self.fullscreen.height_cache;
+            let projection = project_fullscreen_transcript(
+                &self.transcript_cells,
+                &self.transcript_entry_ids,
+                active_cell,
+                active_entry_id.as_ref(),
+                thread_id,
+                history_width,
+                render_mode,
+                output_blocks,
+                |cell, is_active, entry_id| {
+                    if is_active || !cell.has_stable_transcript_height() {
+                        return cell
+                            .display_lines_for_mode(history_width, render_mode)
+                            .len();
+                    }
+                    if !height_cache.contains_key(entry_id) && height_cache.len() >= 16_384 {
+                        height_cache.clear();
+                    }
+                    *height_cache.entry(entry_id.clone()).or_insert_with(|| {
+                        cell.display_lines_for_mode(history_width, render_mode)
+                            .len()
+                    })
+                },
+            );
+            if active_cell.is_none() {
+                self.fullscreen.transcript_layout_cache =
+                    Some((layout_cache_key, projection.layout_data()));
+            }
+            projection
+        };
         if let Some(thread_id) = thread_id {
             self.fullscreen
                 .output_blocks
@@ -314,7 +343,7 @@ impl App {
                 .iter()
                 .map(|block| (block.id.clone(), block.header_row))
                 .collect(),
-            ordered_output_keys: projection.ordered_output_keys,
+            ordered_output_keys: projection.ordered_output_keys.clone(),
             bottom_area,
             scrollbar,
             transcript_snapshot,

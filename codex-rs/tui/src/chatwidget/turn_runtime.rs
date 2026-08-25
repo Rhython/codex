@@ -4,6 +4,8 @@
 //! and completion metadata rendering.
 
 use super::*;
+use std::time::SystemTime;
+use std::time::UNIX_EPOCH;
 
 const LEGACY_SAFETY_ACCESS_BLOCK_PREFIX: &str =
     "Invalid prompt: we've limited access to this content for safety reasons.";
@@ -31,16 +33,18 @@ impl ChatWidget {
     /// The bottom pane only has one running flag, but this module treats it as a derived state of
     /// both the agent turn lifecycle and MCP startup lifecycle.
     pub(super) fn update_task_running_state(&mut self) {
-        self.bottom_pane.set_task_running(
-            self.turn_lifecycle.agent_turn_running
-                || self.review.is_review_mode
-                || self.mcp_startup_status.is_some(),
-        );
-        if self.mcp_startup_status.is_some()
-            && !self.turn_lifecycle.agent_turn_running
-            && !self.review.is_review_mode
-        {
-            self.bottom_pane.hide_status_indicator();
+        let task_running = self.turn_lifecycle.agent_turn_running
+            || self.review.is_review_mode
+            || self.mcp_startup_status.is_some();
+        if task_running {
+            let elapsed = self
+                .turn_lifecycle
+                .goal_status_active_turn_started_at
+                .map(|started_at| started_at.elapsed())
+                .unwrap_or_default();
+            self.bottom_pane.start_task(elapsed);
+        } else {
+            self.bottom_pane.set_task_running(/*running*/ false);
         }
         self.refresh_status_surfaces();
     }
@@ -74,10 +78,29 @@ impl ChatWidget {
     // Raw reasoning uses the same flow as summarized reasoning
 
     pub(super) fn on_task_started(&mut self) {
-        self.clear_context_compaction();
+        self.on_task_started_with_elapsed(Duration::ZERO);
+    }
+
+    pub(super) fn on_task_started_at(&mut self, started_at: Option<i64>) {
+        let elapsed = started_at
+            .filter(|started_at| *started_at > 0)
+            .and_then(|started_at| u64::try_from(started_at).ok())
+            .and_then(|started_at| {
+                SystemTime::now()
+                    .duration_since(UNIX_EPOCH)
+                    .ok()
+                    .map(|now| Duration::from_secs(now.as_secs().saturating_sub(started_at)))
+            })
+            .unwrap_or_default();
+        self.on_task_started_with_elapsed(elapsed);
+    }
+
+    fn on_task_started_with_elapsed(&mut self, elapsed: Duration) {
         self.input_queue.user_turn_pending_start = false;
         self.reset_safety_buffering_for_turn_start();
-        self.turn_lifecycle.start(Instant::now());
+        let now = Instant::now();
+        self.turn_lifecycle
+            .start(now.checked_sub(elapsed).unwrap_or(now));
         self.transcript.reset_turn_flags();
         self.adaptive_chunking.reset();
         if self.plan_stream_controller.take().is_some() {

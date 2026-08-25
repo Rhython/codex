@@ -1,4 +1,7 @@
 use super::*;
+use crossterm::event::KeyModifiers;
+use crossterm::event::MouseEvent;
+use crossterm::event::MouseEventKind;
 
 #[tokio::test]
 async fn fullscreen_chat_snapshot() {
@@ -118,6 +121,105 @@ async fn fullscreen_folded_output_and_agent_strip_snapshot() {
             Some(MouseAction::SelectAgentThread(thread_id)) if *thread_id == agent_thread_id
         )
     }));
+}
+
+#[tokio::test]
+async fn stable_fullscreen_transcript_reuses_layout_until_history_changes() {
+    let mut app = super::super::test_support::make_test_app().await;
+    app.config.tui_render_mode = codex_protocol::config_types::TuiRenderMode::Fullscreen;
+    app.transcript_cells = vec![Arc::new(history_cell::PlainHistoryCell::new(vec![
+        Line::from("cached transcript"),
+    ]))];
+    let area = Rect::new(
+        /*x*/ 0, /*y*/ 0, /*width*/ 80, /*height*/ 24,
+    );
+
+    let mut first_buffer = Buffer::empty(area);
+    let mut first_hit_map = MouseHitMap::new(/*frame_id*/ 1, area.as_size());
+    app.render_fullscreen_chat_content(area, &mut first_buffer, &mut first_hit_map);
+    let first_layout = app
+        .fullscreen
+        .transcript_layout_cache
+        .as_ref()
+        .expect("stable transcript should be cached")
+        .1
+        .clone();
+
+    let mut second_buffer = Buffer::empty(area);
+    let mut second_hit_map = MouseHitMap::new(/*frame_id*/ 2, area.as_size());
+    app.render_fullscreen_chat_content(area, &mut second_buffer, &mut second_hit_map);
+    let second_layout = app
+        .fullscreen
+        .transcript_layout_cache
+        .as_ref()
+        .expect("stable transcript cache should remain populated")
+        .1
+        .clone();
+    assert!(Arc::ptr_eq(&first_layout, &second_layout));
+    assert_eq!(first_buffer, second_buffer);
+
+    app.push_transcript_cell(Arc::new(history_cell::PlainHistoryCell::new(vec![
+        Line::from("new transcript item"),
+    ])));
+    assert!(app.fullscreen.transcript_layout_cache.is_none());
+}
+
+#[tokio::test]
+async fn unchanged_fullscreen_mouse_events_do_not_request_redraw() {
+    let mut app = super::super::test_support::make_test_app().await;
+    app.config.tui_render_mode = codex_protocol::config_types::TuiRenderMode::Fullscreen;
+    app.transcript_cells = vec![Arc::new(history_cell::PlainHistoryCell::new(vec![
+        Line::from("short transcript"),
+    ]))];
+    let area = Rect::new(
+        /*x*/ 0, /*y*/ 0, /*width*/ 80, /*height*/ 24,
+    );
+    let mut buffer = Buffer::empty(area);
+    let mut hit_map = MouseHitMap::new(/*frame_id*/ 1, area.as_size());
+    app.render_fullscreen_chat_content(area, &mut buffer, &mut hit_map);
+    app.fullscreen.present_hit_map(hit_map);
+    let mouse = |kind| MouseEvent {
+        kind,
+        column: 1,
+        row: 1,
+        modifiers: KeyModifiers::NONE,
+    };
+
+    assert_eq!(
+        (
+            app.handle_fullscreen_mouse_event(mouse(MouseEventKind::Moved)),
+            app.handle_fullscreen_mouse_event(mouse(MouseEventKind::Moved)),
+            app.handle_fullscreen_mouse_event(mouse(MouseEventKind::ScrollDown)),
+        ),
+        (true, false, false)
+    );
+}
+
+#[test]
+fn fullscreen_wheel_acceleration_ramps_without_a_second_event_jump() {
+    let mut state = FullscreenState::default();
+    let start = Instant::now();
+    let rows = (0..6)
+        .map(|step| {
+            state.wheel_rows_at(
+                MouseWheelDirection::Down,
+                /*base_speed*/ 3.0,
+                /*acceleration_enabled*/ true,
+                start + Duration::from_millis(step * 50),
+            )
+        })
+        .collect::<Vec<_>>();
+
+    assert_eq!(rows, vec![3, 3, 5, 5, 6, 6]);
+    assert_eq!(
+        state.wheel_rows_at(
+            MouseWheelDirection::Up,
+            /*base_speed*/ 3.0,
+            /*acceleration_enabled*/ true,
+            start + Duration::from_millis(300),
+        ),
+        3
+    );
 }
 
 #[test]

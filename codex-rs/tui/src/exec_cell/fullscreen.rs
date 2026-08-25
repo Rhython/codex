@@ -20,6 +20,10 @@ use crate::history_cell::OutputBlockLifecycle;
 use crate::history_cell::sanitize_and_truncate_output_summary;
 use crate::render::highlight::highlight_bash_to_lines;
 
+fn format_running_duration(duration: Duration) -> String {
+    format!("{}s", duration.as_secs())
+}
+
 impl FullscreenOutputBlock for ExecCell {
     fn meta(&self) -> FullscreenOutputBlockMeta {
         let Some(first) = self.calls.first() else {
@@ -220,7 +224,7 @@ impl ExecCell {
                     .unwrap_or_default();
                 let elapsed = self
                     .active_start_time()
-                    .map(|start| format!(" · {}", format_duration(start.elapsed())))
+                    .map(|start| format!(" · {}", format_running_duration(start.elapsed())))
                     .unwrap_or_default();
                 format!("Running command · {command}{elapsed}")
             }

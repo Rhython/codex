@@ -200,7 +200,7 @@ impl App {
             .mouse
             .handle_event(terminal_size, mouse_event);
         let Some(gesture) = result.gesture else {
-            return result.consumed || result.interaction_changed;
+            return result.interaction_changed;
         };
         let thread_id = self.current_displayed_thread_id();
         let scroll_rows = match &gesture {
@@ -377,6 +377,6 @@ impl App {
             | MouseGesture::Dragged { .. }
             | MouseGesture::DragEnded { .. } => false,
         };
-        result.consumed || result.interaction_changed || changed
+        result.interaction_changed || changed
     }
 }
