@@ -220,8 +220,15 @@ async fn expanded_output_surface_remains_clickable_without_its_header() {
         .expect("expanded output surface");
 
     insta::assert_snapshot!("fullscreen_expanded_output_surface", rendered);
-    assert_eq!(surface.rect.x, area.x);
+    assert_eq!(surface.rect.x, area.x + 1);
+    assert_eq!(surface.rect.right(), area.right() - 2);
     assert!(surface.rect.height > 1);
+    assert!(
+        !buffer[(area.x, surface.rect.y)]
+            .style()
+            .add_modifier
+            .contains(ratatui::style::Modifier::DIM)
+    );
     assert_ne!(
         buffer[(surface.rect.right().saturating_sub(1), surface.rect.y)].style(),
         ratatui::style::Style::default()
