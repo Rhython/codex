@@ -62,6 +62,7 @@ pub(crate) enum PageDirection {
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub(crate) enum MouseAction {
     SelectAgentThread(ThreadId),
+    ToggleAgentTree(ThreadId),
     OpenAgentPicker,
     FollowTranscriptBottom,
     ScrollbarTrack(PageDirection),
@@ -79,6 +80,7 @@ pub(crate) enum MouseAction {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub(crate) enum MouseScrollTarget {
     Transcript,
+    AgentTree,
     Composer,
     ActiveBottomView,
     Popup,

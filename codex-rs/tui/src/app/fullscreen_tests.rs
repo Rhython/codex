@@ -41,7 +41,7 @@ async fn fullscreen_chat_snapshot() {
 }
 
 #[tokio::test]
-async fn fullscreen_folded_output_and_agent_strip_snapshot() {
+async fn fullscreen_folded_output_and_agent_tree_snapshot() {
     let mut app = super::super::test_support::make_test_app().await;
     app.config.tui_render_mode = codex_protocol::config_types::TuiRenderMode::Fullscreen;
     let main_thread_id = ThreadId::new();
@@ -108,7 +108,7 @@ async fn fullscreen_folded_output_and_agent_strip_snapshot() {
         .collect::<Vec<_>>()
         .join("\n");
 
-    insta::assert_snapshot!("fullscreen_folded_output_with_agent_strip", rendered);
+    insta::assert_snapshot!("fullscreen_folded_output_with_agent_tree", rendered);
     assert!(hit_map.regions().iter().any(|region| {
         matches!(
             region.action.as_ref(),
@@ -119,6 +119,12 @@ async fn fullscreen_folded_output_and_agent_strip_snapshot() {
         matches!(
             region.action.as_ref(),
             Some(MouseAction::SelectAgentThread(thread_id)) if *thread_id == agent_thread_id
+        )
+    }));
+    assert!(hit_map.regions().iter().any(|region| {
+        matches!(
+            region.action.as_ref(),
+            Some(MouseAction::ToggleAgentTree(thread_id)) if *thread_id == main_thread_id
         )
     }));
 }

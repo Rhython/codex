@@ -222,7 +222,7 @@ mod exit_summary;
 mod experimental_features;
 mod file_change_approvals;
 mod fullscreen;
-mod fullscreen_agent_strip;
+mod fullscreen_agent_tree;
 mod fullscreen_interaction;
 mod fullscreen_mouse;
 mod fullscreen_output_blocks;

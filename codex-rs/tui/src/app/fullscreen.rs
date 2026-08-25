@@ -1,5 +1,6 @@
 //! Primary conversation rendering for the alternate-screen TUI mode.
 
+use super::fullscreen_agent_tree::FullscreenAgentTreeState;
 use super::fullscreen_mouse::HitMapUpdate;
 use super::fullscreen_mouse::InteractionLayer;
 use super::fullscreen_mouse::MouseAction;
@@ -57,6 +58,9 @@ pub(super) struct FullscreenState {
     )>,
     pub(super) selection: Option<FullscreenTranscriptSelection>,
     pub(super) transcript_snapshot: Option<FullscreenTranscriptSnapshot>,
+    pub(super) agent_tree: FullscreenAgentTreeState,
+    pub(super) agent_tree_area: Option<Rect>,
+    pub(super) agent_tree_row_count: usize,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -87,6 +91,9 @@ impl Default for FullscreenState {
             transcript_layout_cache: None,
             selection: None,
             transcript_snapshot: None,
+            agent_tree: FullscreenAgentTreeState::default(),
+            agent_tree_area: None,
+            agent_tree_row_count: 0,
         }
     }
 }
@@ -122,6 +129,8 @@ impl FullscreenState {
         self.transcript_layout_cache = None;
         self.selection = None;
         self.transcript_snapshot = None;
+        self.agent_tree_area = None;
+        self.agent_tree_row_count = 0;
     }
 
     pub(super) fn invalidate_transcript_layout(&mut self) {
