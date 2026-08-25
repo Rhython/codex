@@ -2,6 +2,7 @@
 
 use std::sync::Arc;
 
+use crate::app_server_approval_conversions::file_update_changes_to_display;
 use crate::app_server_session::AppServerSession;
 use crate::app_server_session::HistoryHydrationScope;
 use crate::git_action_directives::parse_assistant_markdown;
@@ -190,6 +191,12 @@ pub(crate) fn thread_items_to_transcript_cells(
                         /*transcript_only*/ false,
                     )));
                 }
+            }
+            ThreadItem::FileChange { changes, .. } => {
+                cells.push(Arc::new(crate::history_cell::new_patch_event(
+                    file_update_changes_to_display(changes),
+                    cwd.as_path(),
+                )));
             }
             other => {
                 if let Some(cell) = fallback_transcript_cell(&other) {
@@ -391,13 +398,7 @@ fn fallback_transcript_cell(item: &ThreadItem) -> Option<PlainHistoryCell> {
             }
             lines
         }
-        ThreadItem::FileChange {
-            changes, status, ..
-        } => vec![
-            format!("file changes: {status:?} · {} changes", changes.len())
-                .dim()
-                .into(),
-        ],
+        ThreadItem::FileChange { .. } => return None,
         ThreadItem::McpToolCall {
             server,
             tool,
