@@ -3456,8 +3456,7 @@ async fn multi_agent_v2_wait_agent_returns_after_terminal_notification_was_consu
                 "worker stopped".to_string(),
                 /*trigger_turn*/ false,
             ),
-            /*parent_turn_id*/ None,
-            /*root_turn_id*/ None,
+            Default::default(),
         )
         .await;
     let _ = session.input_queue.drain_mailbox_input_items().await;
