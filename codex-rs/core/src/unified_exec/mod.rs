@@ -72,6 +72,8 @@ pub(crate) use stdin_approval::TerminalSandboxSource;
 
 pub(crate) const MIN_YIELD_TIME_MS: u64 = 250;
 pub(crate) const WINDOWS_INITIAL_EXEC_YIELD_TIME_FLOOR_MS: u64 = 10_000;
+pub(crate) const DEFAULT_EXEC_YIELD_TIME_MS: u64 = 300_000;
+pub(crate) const MAX_EXEC_YIELD_TIME_MS: u64 = 300_000;
 // Minimum yield time for an empty `write_stdin`.
 pub(crate) const MIN_EMPTY_YIELD_TIME_MS: u64 = 5_000;
 pub(crate) const MAX_YIELD_TIME_MS: u64 = 30_000;
@@ -213,7 +215,7 @@ pub(crate) fn clamp_yield_time(yield_time_ms: u64) -> u64 {
     } else {
         yield_time_ms
     };
-    yield_time_ms.clamp(MIN_YIELD_TIME_MS, MAX_YIELD_TIME_MS)
+    yield_time_ms.clamp(MIN_YIELD_TIME_MS, MAX_EXEC_YIELD_TIME_MS)
 }
 
 pub(crate) fn resolve_max_tokens(max_tokens: Option<usize>) -> usize {
