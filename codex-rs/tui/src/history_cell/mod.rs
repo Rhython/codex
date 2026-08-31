@@ -235,6 +235,14 @@ pub(crate) trait HistoryCell: std::fmt::Debug + Send + Sync + Any {
         }
     }
 
+    /// Returns lines for the fullscreen conversation projection.
+    ///
+    /// Defaults to the main viewport representation. Cells whose fullscreen presentation should
+    /// expose more detail can override this without changing inline history or transcript review.
+    fn fullscreen_lines_for_mode(&self, width: u16, mode: HistoryRenderMode) -> Vec<Line<'static>> {
+        self.display_lines_for_mode(width, mode)
+    }
+
     fn display_hyperlink_lines_for_mode(
         &self,
         width: u16,

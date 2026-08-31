@@ -355,7 +355,7 @@ impl FullscreenTranscriptProjection<'_> {
                 let Some(cell) = self.source_cell(*source) else {
                     return Vec::new();
                 };
-                let all = cell.display_lines_for_mode(self.width, self.render_mode);
+                let all = cell.fullscreen_lines_for_mode(self.width, self.render_mode);
                 let start = content_start.min(all.len());
                 let end = content_end.min(all.len()).max(start);
                 all[start..end].to_vec()

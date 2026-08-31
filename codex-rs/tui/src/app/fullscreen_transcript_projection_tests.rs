@@ -194,7 +194,9 @@ fn file_changes_render_as_ordinary_history_without_output_blocks() {
     let changes = HashMap::from([(
         PathBuf::from("src/lib.rs"),
         FileChange::Add {
-            content: "pub fn added() {}\n".to_string(),
+            content: (0..16)
+                .map(|index| format!("pub fn added_{index}() {{}}\n"))
+                .collect(),
         },
     )]);
     let started = new_patch_event(changes.clone(), Path::new("."));
@@ -215,7 +217,10 @@ fn file_changes_render_as_ordinary_history_without_output_blocks() {
         /*width*/ 80,
         HistoryRenderMode::Rich,
         &mut state,
-        |cell, _, _| cell.display_lines(/*width*/ 80).len(),
+        |cell, _, _| {
+            cell.fullscreen_lines_for_mode(/*width*/ 80, HistoryRenderMode::Rich)
+                .len()
+        },
     );
 
     assert!(projected.output_blocks.is_empty());
@@ -232,6 +237,8 @@ fn file_changes_render_as_ordinary_history_without_output_blocks() {
     let text = lines.join("\n");
     insta::assert_snapshot!("fullscreen_file_change_ordinary_history", text);
     assert!(text.contains("src/lib.rs"));
+    assert!(text.contains("pub fn added_15() {}"));
+    assert!(!text.contains("Diff preview limited"));
 }
 
 #[test]

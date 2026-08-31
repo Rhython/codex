@@ -137,14 +137,14 @@ impl App {
                 |cell, is_active, entry_id| {
                     if is_active || !cell.has_stable_transcript_height() {
                         return cell
-                            .display_lines_for_mode(history_width, render_mode)
+                            .fullscreen_lines_for_mode(history_width, render_mode)
                             .len();
                     }
                     if !height_cache.contains_key(entry_id) && height_cache.len() >= 16_384 {
                         height_cache.clear();
                     }
                     *height_cache.entry(entry_id.clone()).or_insert_with(|| {
-                        cell.display_lines_for_mode(history_width, render_mode)
+                        cell.fullscreen_lines_for_mode(history_width, render_mode)
                             .len()
                     })
                 },

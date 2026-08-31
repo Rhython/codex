@@ -2,5 +2,20 @@
 source: tui/src/app/fullscreen_transcript_projection_tests.rs
 expression: text
 ---
-• Added src/lib.rs (+1 -0)
-    1 +pub fn added() {}
+• Added src/lib.rs (+16 -0)
+     1 +pub fn added_0() {}
+     2 +pub fn added_1() {}
+     3 +pub fn added_2() {}
+     4 +pub fn added_3() {}
+     5 +pub fn added_4() {}
+     6 +pub fn added_5() {}
+     7 +pub fn added_6() {}
+     8 +pub fn added_7() {}
+     9 +pub fn added_8() {}
+    10 +pub fn added_9() {}
+    11 +pub fn added_10() {}
+    12 +pub fn added_11() {}
+    13 +pub fn added_12() {}
+    14 +pub fn added_13() {}
+    15 +pub fn added_14() {}
+    16 +pub fn added_15() {}
