@@ -672,6 +672,15 @@ impl App {
         // Transfer replay state before stopping its backend voice session.
         self.retain_realtime_replay_state_before_replace();
         self.stop_realtime_conversation(app_server).await;
+        if self.fullscreen_enabled() {
+            if snapshot.turns.is_empty() && snapshot.events.is_empty() {
+                self.fullscreen.viewports.follow_thread_bottom(thread_id);
+            } else {
+                self.fullscreen
+                    .viewports
+                    .begin_thread_switch_replay(thread_id);
+            }
+        }
         let target_agent_turn_elapsed = self.agent_navigation.running_elapsed(thread_id);
         self.render_thread_snapshot(tui, app_server, thread_id, snapshot, !is_replay_only)?;
         if let Some(elapsed) = target_agent_turn_elapsed {
@@ -753,7 +762,11 @@ impl App {
         }
         self.reset_transcript_state_after_clear();
         tui.clear_pending_history_lines();
-        Self::clear_terminal_for_thread_switch(&mut tui.terminal)?;
+        if self.fullscreen.viewports.thread_switch_frames_deferred() {
+            tui.terminal.invalidate_viewport();
+        } else {
+            Self::clear_terminal_for_thread_switch(&mut tui.terminal)?;
+        }
         Ok(())
     }
 

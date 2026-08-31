@@ -1,0 +1,16 @@
+---
+source: tui/src/app/fullscreen_tests.rs
+expression: "fullscreen_buffer_text(&final_buffer, area)"
+---
+thread replay row 23                               │
+thread replay row 24                               │
+thread replay row 25                               │
+thread replay row 26                               │
+thread replay row 27                               │
+thread replay row 28                               █
+thread replay row 29                               █
+
+
+› Ask Codex to do anything
+
+  gpt-5.6-sol default · C:\tmp\project

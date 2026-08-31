@@ -125,6 +125,7 @@ struct ThreadViewportState {
 pub(super) struct FullscreenViewports {
     threads: HashMap<Option<ThreadId>, ThreadViewportState>,
     auto_scroll: bool,
+    thread_switch_replay_in_progress: bool,
 }
 
 impl Default for FullscreenViewports {
@@ -132,6 +133,7 @@ impl Default for FullscreenViewports {
         Self {
             threads: HashMap::new(),
             auto_scroll: true,
+            thread_switch_replay_in_progress: false,
         }
     }
 }
@@ -143,6 +145,23 @@ impl FullscreenViewports {
 
     pub(super) fn reset_all(&mut self) {
         self.threads.clear();
+    }
+
+    pub(super) fn follow_thread_bottom(&mut self, thread_id: ThreadId) {
+        self.follow_bottom(Some(thread_id));
+    }
+
+    pub(super) fn begin_thread_switch_replay(&mut self, thread_id: ThreadId) {
+        self.follow_thread_bottom(thread_id);
+        self.thread_switch_replay_in_progress = true;
+    }
+
+    pub(super) fn thread_switch_frames_deferred(&self) -> bool {
+        self.thread_switch_replay_in_progress
+    }
+
+    pub(super) fn finish_thread_switch_replay(&mut self) -> bool {
+        std::mem::take(&mut self.thread_switch_replay_in_progress)
     }
 
     pub(super) fn update_layout(
