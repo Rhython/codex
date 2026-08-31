@@ -55,7 +55,9 @@ impl App {
         }
         if self.fullscreen_enabled() {
             self.last_rendered_history_tail = None;
-            tui.frame_requester().schedule_frame();
+            if !self.fullscreen.viewports.thread_switch_frames_deferred() {
+                tui.frame_requester().schedule_frame();
+            }
             self.chat_widget.request_pending_usage_output_insertion();
             return;
         }

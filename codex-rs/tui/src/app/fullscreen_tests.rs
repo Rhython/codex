@@ -301,6 +301,50 @@ async fn pinned_transcript_shows_sticky_prompt_and_bottom_action_snapshot() {
 }
 
 #[tokio::test]
+async fn thread_switch_defers_intermediate_frames_and_renders_the_tail_snapshot() -> Result<()> {
+    let mut app = super::super::test_support::make_test_app().await;
+    app.config.tui_render_mode = codex_protocol::config_types::TuiRenderMode::Fullscreen;
+    let thread_id = ThreadId::new();
+    app.primary_thread_id = Some(thread_id);
+    app.active_thread_id = Some(thread_id);
+    app.transcript_cells = vec![Arc::new(history_cell::PlainHistoryCell::new(
+        (0..30)
+            .map(|index| Line::from(format!("thread replay row {index}")))
+            .collect(),
+    ))];
+    let area = Rect::new(
+        /*x*/ 0, /*y*/ 0, /*width*/ 52, /*height*/ 12,
+    );
+    let mut initial_buffer = Buffer::empty(area);
+    let mut initial_hits = MouseHitMap::new(/*frame_id*/ 1, area.as_size());
+    app.render_fullscreen_chat_content(area, &mut initial_buffer, &mut initial_hits);
+    assert!(
+        app.fullscreen
+            .viewports
+            .scroll_up(Some(thread_id), /*rows*/ 10)
+    );
+
+    app.fullscreen
+        .viewports
+        .begin_thread_switch_replay(thread_id);
+    assert!(!app.fullscreen.viewports.is_pinned(Some(thread_id)));
+    let mut tui = crate::tui::test_support::make_test_tui()?;
+    app.render_chat_widget_frame(&mut tui, area.as_size())?;
+    assert_eq!(app.fullscreen.frame_id, 0);
+
+    assert!(app.fullscreen.viewports.finish_thread_switch_replay());
+    let mut final_buffer = Buffer::empty(area);
+    let mut final_hits = MouseHitMap::new(/*frame_id*/ 2, area.as_size());
+    app.render_fullscreen_chat_content(area, &mut final_buffer, &mut final_hits);
+
+    insta::assert_snapshot!(
+        "fullscreen_thread_switch_tail",
+        fullscreen_buffer_text(&final_buffer, area)
+    );
+    Ok(())
+}
+
+#[tokio::test]
 async fn expanded_output_surface_remains_clickable_without_its_header() {
     let mut app = super::super::test_support::make_test_app().await;
     app.config.tui_render_mode = codex_protocol::config_types::TuiRenderMode::Fullscreen;

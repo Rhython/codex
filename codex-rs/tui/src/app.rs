@@ -1054,6 +1054,9 @@ impl App {
             self.maybe_run_resize_reflow(tui, screen_size)?;
         }
         if self.fullscreen_enabled() && !dashboard_visible {
+            if self.fullscreen.viewports.thread_switch_frames_deferred() {
+                return Ok(tui.terminal.viewport_area);
+            }
             return self.render_fullscreen_chat_frame(tui, screen_size);
         }
         self.with_chat_widget_frame(screen_size.width, |desired_height, chat_widget| {

@@ -628,9 +628,10 @@ enum DrawCommand {
 fn diff_buffers(a: &Buffer, b: &Buffer) -> Vec<DrawCommand> {
     let next_buffer = &b.content;
 
-    let mut updates = vec![];
+    let mut row_clears = Vec::with_capacity(usize::from(a.area.height));
     let mut last_nonblank_columns = vec![0; a.area.height as usize];
     for y in 0..a.area.height {
+        let mut row_clear = None;
         let row_start = y as usize * a.area.width as usize;
         let row_end = row_start + a.area.width as usize;
         let previous_row = &a.content[row_start..row_end];
@@ -678,10 +679,11 @@ fn diff_buffers(a: &Buffer, b: &Buffer) -> Vec<DrawCommand> {
                 });
             if tail_changed || wide_char_overlaps_tail {
                 let (x, y) = a.pos_of(row_start + clear_start);
-                updates.push(DrawCommand::ClearToEnd { x, y, bg });
+                row_clear = Some(DrawCommand::ClearToEnd { x, y, bg });
             }
         }
 
+        row_clears.push(row_clear);
         last_nonblank_columns[y as usize] = last_nonblank_column as u16;
     }
 
@@ -723,14 +725,28 @@ fn diff_buffers(a: &Buffer, b: &Buffer) -> Vec<DrawCommand> {
     cell_updates.sort_unstable_by_key(|(x, y, _)| (*y, *x));
     cell_updates.dedup_by_key(|(x, y, _)| (*y, *x));
 
-    for (x, y, cell) in cell_updates {
-        let row = usize::from(y - a.area.y);
-        if x <= last_nonblank_columns[row] {
-            updates.push(DrawCommand::Put {
-                x,
-                y,
-                cell: cell.clone(),
-            });
+    // Complete each row from left to right before moving to the next one. This keeps incremental
+    // frames visually coherent on terminals that do not support synchronized output.
+    let mut updates = Vec::with_capacity(cell_updates.len() + row_clears.len());
+    let mut cell_updates = cell_updates.into_iter().peekable();
+    for (row, clear) in row_clears.into_iter().enumerate() {
+        while cell_updates
+            .peek()
+            .is_some_and(|(_, y, _)| usize::from(*y - a.area.y) == row)
+        {
+            let Some((x, y, cell)) = cell_updates.next() else {
+                break;
+            };
+            if x <= last_nonblank_columns[row] {
+                updates.push(DrawCommand::Put {
+                    x,
+                    y,
+                    cell: cell.clone(),
+                });
+            }
+        }
+        if let Some(clear) = clear {
+            updates.push(clear);
         }
     }
     updates
@@ -1380,6 +1396,36 @@ mod tests {
                 .expect("draw");
         }
         assert_snapshot!(terminal.backend().vt100().screen().contents(), @"ｶﾞ");
+    }
+
+    #[test]
+    fn diff_buffers_orders_scroll_updates_by_screen_position() {
+        let area = Rect::new(0, 0, /*width*/ 40, /*height*/ 3);
+        let mut previous = Buffer::empty(area);
+        let mut next = Buffer::empty(area);
+        Paragraph::new(vec![
+            Line::from("- 旧的红色背景内容").style(Style::default().bg(Color::Red)),
+            Line::from("+ 旧的绿色背景内容").style(Style::default().bg(Color::Green)),
+            Line::from("plain old tail"),
+        ])
+        .render(area, &mut previous);
+        Paragraph::new(vec![
+            Line::from("plain new head"),
+            Line::from("- 新的红色背景内容").style(Style::default().bg(Color::Red)),
+            Line::from("+ 新的绿色背景内容").style(Style::default().bg(Color::Green)),
+        ])
+        .render(area, &mut next);
+
+        let positions = diff_buffers(&previous, &next)
+            .iter()
+            .map(|command| match command {
+                DrawCommand::Put { x, y, .. } | DrawCommand::ClearToEnd { x, y, .. } => (*y, *x),
+            })
+            .collect::<Vec<_>>();
+        let mut screen_order = positions.clone();
+        screen_order.sort_unstable();
+
+        assert_eq!(positions, screen_order);
     }
 
     #[test]

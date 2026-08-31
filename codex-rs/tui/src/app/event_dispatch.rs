@@ -616,6 +616,9 @@ impl App {
                     .is_some_and(|thread_id| app_server.has_older_history(thread_id));
                 self.finish_initial_history_replay_buffer(tui);
                 self.finish_transcript_identity_replay();
+                if self.fullscreen.viewports.finish_thread_switch_replay() {
+                    tui.frame_requester().schedule_frame();
+                }
             }
             AppEvent::ConsolidateAgentMessage {
                 source,
