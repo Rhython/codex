@@ -33,6 +33,15 @@ impl HistoryCell for PatchHistoryCell {
         create_diff_summary(&self.changes, &self.cwd, width as usize)
     }
 
+    fn fullscreen_lines_for_mode(&self, width: u16, mode: HistoryRenderMode) -> Vec<Line<'static>> {
+        match (&self.inline_projection, mode) {
+            (PatchInlineProjection::Summary, HistoryRenderMode::Rich) => {
+                self.transcript_lines(width)
+            }
+            _ => self.display_lines_for_mode(width, mode),
+        }
+    }
+
     fn raw_lines(&self) -> Vec<Line<'static>> {
         match &self.inline_projection {
             PatchInlineProjection::Summary => plain_lines(create_diff_summary(
