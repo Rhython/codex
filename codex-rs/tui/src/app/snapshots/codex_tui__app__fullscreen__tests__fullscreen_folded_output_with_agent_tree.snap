@@ -14,9 +14,9 @@ Assistant: finished
 
 
 
-
 › Ask Codex to do anything
 
-  gpt-5.6-sol default · C:\tmp\project
-› ▾ main (+1)                                                            ○ Ready
-  └─   Robie                                                      ● Working (0s)
+  gpt-5.6-sol default · C:\tmp\project · Main [default]
+› ▾ main (+2)                                                            ○ Ready
+  └─ ▾ reviewer (+1)                                              ● Working (0s)
+    └─   reviewer/researcher                                      ● Working (0s)

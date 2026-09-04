@@ -45,8 +45,12 @@ async fn fullscreen_chat_snapshot() {
 async fn fullscreen_folded_output_and_agent_tree_snapshot() {
     let mut app = super::super::test_support::make_test_app().await;
     app.config.tui_render_mode = codex_protocol::config_types::TuiRenderMode::Fullscreen;
-    let main_thread_id = ThreadId::new();
-    let agent_thread_id = ThreadId::new();
+    let main_thread_id =
+        ThreadId::from_string("00000000-0000-0000-0000-000000000101").expect("valid thread");
+    let agent_thread_id =
+        ThreadId::from_string("00000000-0000-0000-0000-000000000102").expect("valid thread");
+    let nested_agent_thread_id =
+        ThreadId::from_string("00000000-0000-0000-0000-000000000103").expect("valid thread");
     app.primary_thread_id = Some(main_thread_id);
     app.active_thread_id = Some(main_thread_id);
     app.agent_navigation.upsert(
@@ -62,6 +66,24 @@ async fn fullscreen_folded_output_and_agent_tree_snapshot() {
         /*is_closed*/ false,
     );
     app.agent_navigation.mark_running(agent_thread_id);
+    app.agent_navigation
+        .set_agent_path(agent_thread_id, Some("reviewer".to_string()));
+    app.enqueue_thread_notification(
+        agent_thread_id,
+        ServerNotification::ItemCompleted(codex_app_server_protocol::ItemCompletedNotification {
+            thread_id: agent_thread_id.to_string(),
+            turn_id: "turn-1".to_string(),
+            completed_at_ms: 0,
+            item: ThreadItem::SubAgentActivity {
+                id: "activity-1".to_string(),
+                kind: codex_app_server_protocol::SubAgentActivityKind::Started,
+                agent_thread_id: nested_agent_thread_id.to_string(),
+                agent_path: "reviewer/researcher".to_string(),
+            },
+        }),
+    )
+    .await
+    .expect("background notification should be buffered");
     let output = crate::history_cell::StructuredOutputHistoryCell::new(
         vec![Line::from("legacy inline output")],
         vec![
@@ -120,6 +142,12 @@ async fn fullscreen_folded_output_and_agent_tree_snapshot() {
         matches!(
             region.action.as_ref(),
             Some(MouseAction::SelectAgentThread(thread_id)) if *thread_id == agent_thread_id
+        )
+    }));
+    assert!(hit_map.regions().iter().any(|region| {
+        matches!(
+            region.action.as_ref(),
+            Some(MouseAction::SelectAgentThread(thread_id)) if *thread_id == nested_agent_thread_id
         )
     }));
     assert!(hit_map.regions().iter().any(|region| {
