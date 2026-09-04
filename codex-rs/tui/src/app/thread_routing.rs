@@ -1137,6 +1137,8 @@ impl App {
         if self.abandoned_side_threads.contains(&thread_id) {
             return Ok(());
         }
+        let mut agent_tree_changed =
+            self.cache_collab_receiver_threads_for_notification(&notification);
         if self.current_displayed_thread_id() == Some(thread_id)
             && let ServerNotification::TurnCompleted(notification) = &notification
         {
@@ -1226,6 +1228,7 @@ impl App {
         } else {
             None
         };
+        let is_thread_started = matches!(notification, ServerNotification::ThreadStarted(_));
         let is_turn_started = matches!(notification, ServerNotification::TurnStarted(_));
         let is_thread_closed = matches!(notification, ServerNotification::ThreadClosed(_));
         let notification_status_change = SideParentStatusChange::for_notification(&notification);
@@ -1268,6 +1271,11 @@ impl App {
             self.mark_agent_picker_thread_closed(thread_id);
         } else if turn_stopped {
             self.agent_navigation.mark_stopped(thread_id);
+        }
+        agent_tree_changed |=
+            is_thread_started || is_turn_started || is_thread_closed || turn_stopped;
+        if agent_tree_changed {
+            self.chat_widget.request_redraw();
         }
 
         // Settings snapshots do not belong in the transcript queue: apply them in receive order.
@@ -1318,19 +1326,20 @@ impl App {
     pub(super) fn cache_collab_receiver_threads_for_notification(
         &mut self,
         notification: &ServerNotification,
-    ) {
+    ) -> bool {
         if let Some(activity) =
             sub_agent_activity_item(notification).and_then(sub_agent_activity_display)
         {
             self.agent_navigation.record_sub_agent_activity(activity);
             self.sync_active_agent_label();
-            return;
+            return true;
         }
 
         let Some(receiver_thread_ids) = collab_receiver_thread_ids(notification) else {
-            return;
+            return false;
         };
 
+        let mut cached_receiver = false;
         for receiver_thread_id in receiver_thread_ids {
             if collab_receiver_is_not_found(notification, receiver_thread_id) {
                 continue;
@@ -1352,7 +1361,9 @@ impl App {
                 thread_id, /*agent_nickname*/ None, /*agent_role*/ None,
                 /*is_closed*/ false,
             );
+            cached_receiver = true;
         }
+        cached_receiver
     }
 
     async fn infer_session_for_started_thread(
@@ -1966,7 +1977,6 @@ impl App {
         );
         match event {
             ThreadBufferedEvent::Notification(notification) => {
-                self.cache_collab_receiver_threads_for_notification(notification.as_ref());
                 self.chat_widget
                     .handle_server_notification(*notification, /*replay_kind*/ None);
             }
