@@ -5,6 +5,10 @@
 
 use super::*;
 
+// Fullscreen mode currently routes equivalent behavior through `app_backtrack.rs` directly. Keep
+// this extracted implementation available for the remaining legacy migration without warning in
+// builds where no caller selects it yet.
+#[allow(dead_code)]
 impl App {
     pub(super) fn handle_legacy_transcript_event(
         &mut self,

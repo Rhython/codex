@@ -2,7 +2,6 @@
 
 use std::collections::VecDeque;
 use std::ops::Range;
-use std::time::Instant;
 
 use codex_app_server_protocol::HookEventName;
 use codex_app_server_protocol::HookOutputEntry;
@@ -13,11 +12,9 @@ use ratatui::style::Stylize;
 
 use super::HookCell;
 use super::hook_cell::HookRunState;
-use super::hook_cell::earliest_instant;
 use super::hook_cell::hook_completed_bullet;
 use super::hook_cell::hook_event_label;
 use super::hook_cell::hook_output_prefix;
-use super::hook_cell::push_running_hook_header;
 use crate::history_cell::FullscreenOutputBlock;
 use crate::history_cell::FullscreenOutputBlockMeta;
 use crate::history_cell::OutputBlockDisclosure;
@@ -213,30 +210,23 @@ impl HookCell {
                     && group.status_message == run.status_message
                 {
                     group.count = group.count.saturating_add(1);
-                    group.start_time = earliest_instant(group.start_time, run.state.start_time());
                     continue;
                 }
                 if let Some(group) = running_group.take()
-                    && !emit_running_group(
-                        &group,
-                        self.animations_enabled,
-                        &mut has_output,
-                        &mut visit,
-                    )
+                    && !emit_running_group(&group, &mut has_output, &mut visit)
                 {
                     return;
                 }
                 running_group = Some(FullscreenRunningHookGroup {
                     event_name: run.event_name,
                     status_message: run.status_message.clone(),
-                    start_time: run.state.start_time(),
                     count: 1,
                 });
                 continue;
             }
 
             if let Some(group) = running_group.take()
-                && !emit_running_group(&group, self.animations_enabled, &mut has_output, &mut visit)
+                && !emit_running_group(&group, &mut has_output, &mut visit)
             {
                 return;
             }
@@ -253,8 +243,7 @@ impl HookCell {
             }
         }
         if let Some(group) = running_group {
-            let _ =
-                emit_running_group(&group, self.animations_enabled, &mut has_output, &mut visit);
+            let _ = emit_running_group(&group, &mut has_output, &mut visit);
         }
     }
 }
@@ -269,13 +258,11 @@ fn add_logical_hook_block(count: &mut usize, has_output: &mut bool, body_lines: 
 struct FullscreenRunningHookGroup {
     event_name: HookEventName,
     status_message: Option<String>,
-    start_time: Option<Instant>,
     count: usize,
 }
 
 fn emit_running_group(
     group: &FullscreenRunningHookGroup,
-    animations_enabled: bool,
     has_output: &mut bool,
     visit: &mut impl FnMut(Line<'static>) -> bool,
 ) -> bool {
@@ -288,16 +275,12 @@ fn emit_running_group(
     } else {
         format!("Running {} {label} hooks", group.count)
     };
-    let mut lines = Vec::with_capacity(1);
-    push_running_hook_header(
-        &mut lines,
-        &text,
-        group.start_time,
-        group.status_message.as_deref(),
-        animations_enabled,
-    );
+    let mut header = vec!["◉ ".cyan(), text.into()];
+    if let Some(status_message) = group.status_message.as_deref() {
+        header.extend([" · ".dim(), status_message.to_string().dim()]);
+    }
     *has_output = true;
-    lines.pop().is_none_or(visit)
+    visit(header.into())
 }
 
 fn emit_completed_run(
@@ -325,7 +308,7 @@ fn emit_completed_run(
     *has_output = true;
     if !visit(
         vec![
-            hook_completed_bullet(status, entries),
+            hook_completed_bullet(status),
             " ".into(),
             header_text.into(),
         ]

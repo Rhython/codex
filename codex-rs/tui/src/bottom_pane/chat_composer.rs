@@ -4175,9 +4175,13 @@ impl ChatComposer {
             .flatten();
         let is_editing_tui_render_mode = tui_render_mode_filter_text.is_some();
         let popup_filter_text = tui_render_mode_filter_text.or(command_name_filter_text);
+        let stable_popup_filter_text =
+            slash_input::tui_render_mode_popup_filter_text(first_line, first_line_end)
+                .or_else(|| slash_input::command_popup_filter_text(first_line, first_line_end));
         // Keep an explicitly dismissed popup closed until the command token changes.
-        if let Some(command_token) = popup_filter_text.as_deref()
-            && self.popups.dismissed_command_token.as_deref() == Some(command_token)
+        if let Some(dismissed) = self.popups.dismissed_command_token.as_deref()
+            && (popup_filter_text.as_deref() == Some(dismissed)
+                || stable_popup_filter_text.as_deref() == Some(dismissed))
         {
             return;
         }
@@ -5162,6 +5166,10 @@ mod agents_navigation_tests;
 #[cfg(test)]
 #[path = "chat_composer_effort_tests.rs"]
 mod effort_tests;
+
+#[cfg(test)]
+#[path = "chat_composer/embedded_input_tests.rs"]
+mod embedded_input_tests;
 
 #[cfg(test)]
 #[path = "chat_composer/fullscreen_mouse_tests.rs"]

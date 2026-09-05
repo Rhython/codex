@@ -103,9 +103,8 @@ fn moving_highlight_matches_full_rebuild_with_live_tail() {
     for width in [40, 24, 40] {
         for selection in [Some(0), Some(1), Some(1), None, Some(99), Some(0)] {
             actual.set_highlight_cell(selection);
-            let tail = expected.take_live_tail_renderable();
             expected.highlight_cell = selection;
-            expected.rebuild_renderables(tail);
+            expected.rebuild_renderables();
             if let Some(index) = selection {
                 expected.view.scroll_chunk_into_view(index);
             }

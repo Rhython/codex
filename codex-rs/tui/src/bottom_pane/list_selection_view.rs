@@ -36,8 +36,8 @@ use super::selection_popup_common::ColumnWidthConfig;
 pub(crate) use super::selection_popup_common::ColumnWidthMode;
 use super::selection_popup_common::GenericDisplayRow;
 use super::selection_popup_common::measure_rows_height_with_col_width_mode;
-use super::selection_popup_common::render_rows_single_line_with_col_width_mode_and_hits;
-use super::selection_popup_common::render_rows_with_col_width_mode_and_hits;
+use super::selection_popup_common::render_rows_single_line_with_col_width_mode;
+use super::selection_popup_common::render_rows_with_col_width_mode;
 pub(crate) use super::selection_row_layout::SelectionDescriptionLayout;
 use super::selection_tabs::SelectionTab;
 use super::selection_tabs::render_tab_bar;
@@ -1268,6 +1268,7 @@ impl Renderable for ListSelectionView {
     }
 
     fn render(&self, area: Rect, buf: &mut Buffer) {
+        self.rendered_item_count.set(0);
         self.rendered_popup_hits.borrow_mut().clear();
         if area.height == 0 || area.width == 0 {
             return;
@@ -1388,8 +1389,8 @@ impl Renderable for ListSelectionView {
                 width: effective_rows_width.max(1),
                 height: list_area.height,
             };
-            let row_hits = match self.row_display {
-                SelectionRowDisplay::Wrapped => render_rows_with_col_width_mode_and_hits(
+            let rendered_rows = match self.row_display {
+                SelectionRowDisplay::Wrapped => render_rows_with_col_width_mode(
                     render_area,
                     buf,
                     &rows,
@@ -1398,19 +1399,19 @@ impl Renderable for ListSelectionView {
                     "no matches",
                     column_width,
                 ),
-                SelectionRowDisplay::SingleLine => {
-                    render_rows_single_line_with_col_width_mode_and_hits(
-                        render_area,
-                        buf,
-                        &rows,
-                        &self.state,
-                        render_area.height as usize,
-                        "no matches",
-                        column_width,
-                    )
-                }
+                SelectionRowDisplay::SingleLine => render_rows_single_line_with_col_width_mode(
+                    render_area,
+                    buf,
+                    &rows,
+                    &self.state,
+                    render_area.height as usize,
+                    "no matches",
+                    column_width,
+                ),
             };
-            *self.rendered_popup_hits.borrow_mut() = row_hits
+            self.rendered_item_count.set(rendered_rows.items);
+            *self.rendered_popup_hits.borrow_mut() = rendered_rows
+                .hits
                 .into_iter()
                 .filter_map(|hit| {
                     self.fullscreen_item_id_for_visible(hit.item_index)

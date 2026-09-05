@@ -10,6 +10,7 @@ use crate::legacy_core::config::TerminalResizeReflowMaxRows;
 use codex_config::types::History;
 use codex_config::types::Notice;
 use codex_config::types::Tui;
+use codex_config::types::TuiScrollSpeed;
 use codex_utils_absolute_path::AbsolutePathBuf;
 
 #[derive(Clone, Debug, PartialEq)]
@@ -35,6 +36,14 @@ impl From<&Config> for LocalSettings {
                 question_esc_back: config.tui_question_esc_back,
                 raw_output_mode: config.tui_raw_output_mode,
                 alternate_screen: config.tui_alternate_screen,
+                render_mode: config.tui_render_mode,
+                mouse_mode: config.tui_mouse_mode,
+                fullscreen_repaint: config.tui_fullscreen_repaint,
+                auto_scroll: config.tui_auto_scroll,
+                copy_on_select: config.tui_copy_on_select,
+                scroll_speed: TuiScrollSpeed::try_from(config.tui_scroll_speed).unwrap_or_default(),
+                scroll_acceleration: config.tui_scroll_acceleration,
+                fullscreen_output_blocks: config.tui_fullscreen_output_blocks,
                 status_line: config.tui_status_line.clone(),
                 status_line_use_colors: config.tui_status_line_use_colors,
                 terminal_title: config.tui_terminal_title.clone(),

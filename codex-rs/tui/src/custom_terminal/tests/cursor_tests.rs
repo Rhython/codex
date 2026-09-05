@@ -129,10 +129,12 @@ fn terminal_draw_omits_cursor_style_without_an_owned_glyph() {
                 frame.set_cursor_position((1, 0));
             })
             .expect("draw");
-        assert_eq!(
-            terminal.backend().output(),
-            "\x1b[39m\x1b[49m\x1b[0m\x1b[1;2H\x1b[?25h"
+        let output = terminal.backend().output();
+        assert!(
+            !output.contains(" q"),
+            "cursor style command should be omitted without an owned glyph: {output:?}"
         );
+        assert!(output.ends_with("\x1b[1;2H\x1b[?25h"));
     }
     terminal.set_viewport_area(Rect::default());
     terminal.backend_mut().output.clear();

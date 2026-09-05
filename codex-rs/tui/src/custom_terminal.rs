@@ -48,6 +48,8 @@ use ratatui::style::Color;
 use ratatui::style::Modifier;
 use ratatui::widgets::WidgetRef;
 
+mod cursor;
+
 pub(crate) fn osc8_hyperlink_parts(symbol: &str) -> Option<(&str, &str)> {
     let content = symbol.strip_prefix("\x1b]8;;")?;
     let destination_end = content.find('\x07')?;
@@ -470,7 +472,7 @@ where
             match cursor_position {
                 None => self.hide_cursor()?,
                 Some(position) => {
-                    self.set_cursor_style(cursor_style)?;
+                    self.set_cursor_style_with_repair(cursor_style)?;
                     self.set_cursor_position(position)?;
                     self.show_cursor()?;
                 }

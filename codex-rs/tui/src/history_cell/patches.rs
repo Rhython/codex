@@ -1,7 +1,6 @@
 //! Patch summaries and image-tool transcript helpers.
 
 use super::*;
-use crate::diff_render::create_diff_preview;
 use codex_utils_path_uri::LegacyAppPathString;
 
 #[derive(Debug)]
@@ -22,7 +21,7 @@ impl HistoryCell for PatchHistoryCell {
     fn display_lines(&self, width: u16) -> Vec<Line<'static>> {
         match &self.inline_projection {
             PatchInlineProjection::Summary => {
-                create_diff_preview(&self.changes, &self.cwd, width as usize)
+                create_diff_summary(&self.changes, &self.cwd, width as usize)
             }
             PatchInlineProjection::Static(lines) => lines.clone(),
             PatchInlineProjection::Hidden => Vec::new(),
@@ -54,7 +53,6 @@ impl HistoryCell for PatchHistoryCell {
         }
     }
 }
-
 /// Create a new `PendingPatch` cell that lists the file‑level summary of
 /// a proposed patch. The summary lines should already be formatted (e.g.
 /// "A path/to/file.rs").

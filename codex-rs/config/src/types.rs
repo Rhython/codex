@@ -745,6 +745,18 @@ impl Default for TuiScrollSpeed {
     }
 }
 
+impl TryFrom<f64> for TuiScrollSpeed {
+    type Error = &'static str;
+
+    fn try_from(value: f64) -> Result<Self, Self::Error> {
+        if value.is_finite() && (MIN_TUI_SCROLL_SPEED..=MAX_TUI_SCROLL_SPEED).contains(&value) {
+            Ok(Self(value))
+        } else {
+            Err("TUI scroll speed must be a finite value between 0.25 and 20")
+        }
+    }
+}
+
 impl<'de> Deserialize<'de> for TuiScrollSpeed {
     fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
     where

@@ -32,6 +32,14 @@ impl StatusTimer {
         // Reset elapsed time without changing that modal's pause state.
     }
 
+    pub(crate) fn restore_elapsed(&mut self, elapsed: Duration) {
+        let now = Instant::now();
+        let current = self.elapsed_at(now);
+        if elapsed > current {
+            self.elapsed_running += elapsed - current;
+        }
+    }
+
     pub(crate) fn pause_at(&mut self, now: Instant) {
         if !self.is_paused {
             self.elapsed_running += now.saturating_duration_since(self.last_resume_at);

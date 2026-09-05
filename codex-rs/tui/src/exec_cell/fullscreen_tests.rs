@@ -1,6 +1,7 @@
 use std::time::Duration;
 
 use codex_app_server_protocol::CommandExecutionSource as ExecCommandSource;
+use codex_protocol::parse_command::ParsedCommand;
 use pretty_assertions::assert_eq;
 use ratatui::prelude::Line;
 
@@ -33,11 +34,29 @@ fn line_text(line: &Line<'_>) -> String {
 
 #[test]
 fn grouped_exec_uses_first_call_as_stable_key() {
-    let mut cell = completed_cell("first", "one", /*exit_code*/ 0);
+    let mut cell = ExecCell::new(
+        ExecCall {
+            call_id: "first".to_string(),
+            command: vec!["pwd".to_string()],
+            parsed: vec![ParsedCommand::ListFiles {
+                cmd: "pwd".to_string(),
+                path: None,
+            }],
+            output: None,
+            source: ExecCommandSource::Agent,
+            start_time: None,
+            duration: None,
+            interaction_input: None,
+        },
+        /*animations_enabled*/ false,
+    );
     assert!(cell.add_call(
         "second".to_string(),
         vec!["pwd".to_string()],
-        Vec::new(),
+        vec![ParsedCommand::ListFiles {
+            cmd: "pwd".to_string(),
+            path: None,
+        }],
         ExecCommandSource::Agent,
         /*interaction_input*/ None,
     ));

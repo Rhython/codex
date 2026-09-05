@@ -103,11 +103,6 @@ impl StatusIndicatorWidget {
         }
     }
 
-    pub(crate) fn with_elapsed(mut self, elapsed: Duration) -> Self {
-        self.elapsed_running = elapsed;
-        self
-    }
-
     pub(crate) fn interrupt(&self) {
         self.app_event_tx.interrupt();
     }
@@ -170,17 +165,6 @@ impl StatusIndicatorWidget {
 
     pub(crate) fn with_timer<'a>(&'a self, timer: &'a StatusTimer) -> impl Renderable + 'a {
         StatusIndicator { row: self, timer }
-    }
-
-    pub(crate) fn restore_elapsed(&mut self, elapsed: Duration) {
-        self.restore_elapsed_at(elapsed, Instant::now());
-    }
-
-    fn restore_elapsed_at(&mut self, elapsed: Duration, now: Instant) {
-        let current = self.elapsed_duration_at(now);
-        if elapsed > current {
-            self.elapsed_running += elapsed - current;
-        }
     }
 
     /// Wrap the details text into a fixed width and return the lines, truncating if necessary.
@@ -493,30 +477,6 @@ mod tests {
             }
             insta::assert_snapshot!(snapshot, frames.join("\n"));
         }
-    }
-
-    #[test]
-    fn restoring_elapsed_time_never_moves_the_timer_backward() {
-        let (tx_raw, _rx) = unbounded_channel::<AppEvent>();
-        let tx = AppEventSender::new(tx_raw);
-        let mut widget = StatusIndicatorWidget::new(
-            tx,
-            crate::tui::FrameRequester::test_dummy(),
-            /*animations_enabled*/ true,
-        );
-        let baseline = Instant::now();
-        widget.last_resume_at = baseline;
-
-        widget.restore_elapsed_at(Duration::from_secs(10), baseline + Duration::from_secs(5));
-        assert_eq!(
-            widget.elapsed_duration_at(baseline + Duration::from_secs(5)),
-            Duration::from_secs(10)
-        );
-        widget.restore_elapsed_at(Duration::from_secs(3), baseline + Duration::from_secs(6));
-        assert_eq!(
-            widget.elapsed_duration_at(baseline + Duration::from_secs(6)),
-            Duration::from_secs(11)
-        );
     }
 
     #[test]

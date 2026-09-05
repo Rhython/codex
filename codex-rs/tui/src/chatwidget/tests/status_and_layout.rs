@@ -2775,9 +2775,9 @@ async fn restoring_agent_turn_elapsed_preserves_the_longest_runtime() {
     chat.restore_agent_turn_elapsed(std::time::Duration::from_secs(75));
     let restored_elapsed = chat
         .bottom_pane
-        .status_widget()
+        .status_elapsed()
         .expect("status indicator")
-        .elapsed_seconds();
+        .as_secs();
     assert!(
         (75..=76).contains(&restored_elapsed),
         "expected restored timer near 75s, got {restored_elapsed}s"
@@ -2786,9 +2786,9 @@ async fn restoring_agent_turn_elapsed_preserves_the_longest_runtime() {
     chat.restore_agent_turn_elapsed(std::time::Duration::from_secs(5));
     let elapsed_after_shorter_restore = chat
         .bottom_pane
-        .status_widget()
+        .status_elapsed()
         .expect("status indicator")
-        .elapsed_seconds();
+        .as_secs();
     assert!(elapsed_after_shorter_restore >= restored_elapsed);
 }
 
