@@ -18,7 +18,7 @@ fn narrow_width_metadata_and_ranges_match_wrapped_hook_body() {
     let cell = completed_hook(
         HookRunStatus::Completed,
         vec![HookOutputEntry {
-            kind: HookOutputEntryKind::Context,
+            kind: HookOutputEntryKind::Feedback,
             text: context.clone(),
         }],
     );
@@ -66,7 +66,7 @@ fn one_long_running_row_remains_disclosable_without_width_scan_in_meta() {
     run.status_message = Some(format!("{}tail-marker", "checking policy ".repeat(20)));
     run.completed_at = None;
     run.duration_ms = None;
-    let mut cell = new_active_hook_cell(run, /*animations_enabled*/ false);
+    let mut cell = new_active_hook_cell(run);
     cell.reveal_running_runs_now_for_test();
     cell.advance_time(Instant::now());
 
@@ -108,7 +108,7 @@ fn failed_hook_preview_is_bounded_to_the_wrapped_tail() {
 }
 
 fn completed_hook(status: HookRunStatus, entries: Vec<HookOutputEntry>) -> HookCell {
-    new_completed_hook_cell(hook_run(status, entries), /*animations_enabled*/ false)
+    new_completed_hook_cell(hook_run(status, entries))
 }
 
 fn hook_run(status: HookRunStatus, entries: Vec<HookOutputEntry>) -> HookRunSummary {

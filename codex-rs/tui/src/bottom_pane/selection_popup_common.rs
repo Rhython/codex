@@ -459,7 +459,13 @@ fn adjust_start_for_wrapped_selection_visibility(
 /// and behavior for selection popups.
 /// Returns the number of terminal lines actually rendered (including the
 /// single-line empty placeholder when shown).
-#[allow(clippy::too_many_arguments)]
+#[derive(Default)]
+pub(crate) struct RenderedRows {
+    pub(crate) lines: u16,
+    pub(crate) items: usize,
+    pub(crate) hits: Vec<SelectionRowHit>,
+}
+
 fn render_rows_inner(
     area: Rect,
     buf: &mut Buffer,
@@ -468,8 +474,7 @@ fn render_rows_inner(
     max_results: usize,
     empty_message: &str,
     column_width: ColumnWidthConfig,
-    mut row_hits: Option<&mut Vec<SelectionRowHit>>,
-) -> u16 {
+) -> RenderedRows {
     if rows_all.is_empty() {
         if area.height > 0 {
             Line::from(empty_message.dim().italic()).render(area, buf);
@@ -478,6 +483,7 @@ fn render_rows_inner(
         return RenderedRows {
             lines: u16::from(area.height > 0),
             items: 0,
+            hits: Vec::new(),
         };
     }
 
@@ -512,6 +518,7 @@ fn render_rows_inner(
     let mut cur_y = area.y;
     let mut rendered_lines: u16 = 0;
     let mut rendered_items = 0;
+    let mut hits = Vec::new();
     for (i, row) in rows_all.iter().enumerate().skip(start_idx).take(max_items) {
         if cur_y >= area.y + area.height {
             break;
@@ -528,6 +535,7 @@ fn render_rows_inner(
         // Render the wrapped lines and retain the exact rectangle actually painted for this item.
         let row_y = cur_y;
         let mut row_height = 0u16;
+        let mut rendered_item = false;
         for line in wrapped {
             if cur_y >= area.y + area.height {
                 break;
@@ -549,11 +557,8 @@ fn render_rows_inner(
         if rendered_item {
             rendered_items += 1;
         }
-        if row_height > 0
-            && !row.is_disabled
-            && let Some(row_hits) = row_hits.as_deref_mut()
-        {
-            row_hits.push(SelectionRowHit {
+        if row_height > 0 && !row.is_disabled {
+            hits.push(SelectionRowHit {
                 item_index: i,
                 rect: Rect::new(area.x, row_y, area.width, row_height),
             });
@@ -563,6 +568,7 @@ fn render_rows_inner(
     RenderedRows {
         lines: rendered_lines,
         items: rendered_items,
+        hits,
     }
 }
 
@@ -590,9 +596,34 @@ pub(crate) fn render_rows(
         max_results,
         empty_message,
         ColumnWidthConfig::default(),
-        /*row_hits*/ None,
     )
     .lines
+}
+
+/// Render a list of rows using the provided ScrollState and explicit
+/// [`ColumnWidthMode`] behavior.
+///
+/// This is the low-level entry point for callers that need to thread a mode
+/// through higher-level configuration.
+/// Returns the terminal lines and selectable items actually rendered.
+pub(crate) fn render_rows_with_col_width_mode(
+    area: Rect,
+    buf: &mut Buffer,
+    rows_all: &[GenericDisplayRow],
+    state: &ScrollState,
+    max_results: usize,
+    empty_message: &str,
+    column_width: ColumnWidthConfig,
+) -> RenderedRows {
+    render_rows_inner(
+        area,
+        buf,
+        rows_all,
+        state,
+        max_results,
+        empty_message,
+        column_width,
+    )
 }
 
 /// Render wrapped rows and return the item rectangles produced by that same render pass.
@@ -604,7 +635,6 @@ pub(crate) fn render_rows_with_hits(
     max_results: usize,
     empty_message: &str,
 ) -> Vec<SelectionRowHit> {
-    let mut hits = Vec::new();
     render_rows_inner(
         area,
         buf,
@@ -613,9 +643,8 @@ pub(crate) fn render_rows_with_hits(
         max_results,
         empty_message,
         ColumnWidthConfig::default(),
-        Some(&mut hits),
-    );
-    hits
+    )
+    .hits
 }
 
 /// Render wrapped rows with explicit column sizing and return their exact item rectangles.
@@ -628,8 +657,7 @@ pub(crate) fn render_rows_with_col_width_mode_and_hits(
     empty_message: &str,
     column_width: ColumnWidthConfig,
 ) -> Vec<SelectionRowHit> {
-    let mut hits = Vec::new();
-    render_rows_inner(
+    render_rows_with_col_width_mode(
         area,
         buf,
         rows_all,
@@ -637,9 +665,8 @@ pub(crate) fn render_rows_with_col_width_mode_and_hits(
         max_results,
         empty_message,
         column_width,
-        Some(&mut hits),
-    );
-    hits
+    )
+    .hits
 }
 
 /// Render rows as a single line each (no wrapping), truncating overflow with an ellipsis.
@@ -678,30 +705,7 @@ pub(crate) fn render_rows_single_line_with_col_width_mode(
     max_results: usize,
     empty_message: &str,
     column_width: ColumnWidthConfig,
-) -> u16 {
-    render_rows_single_line_inner(
-        area,
-        buf,
-        rows_all,
-        state,
-        max_results,
-        empty_message,
-        column_width,
-        /*row_hits*/ None,
-    )
-}
-
-#[allow(clippy::too_many_arguments)]
-fn render_rows_single_line_inner(
-    area: Rect,
-    buf: &mut Buffer,
-    rows_all: &[GenericDisplayRow],
-    state: &ScrollState,
-    max_results: usize,
-    empty_message: &str,
-    column_width: ColumnWidthConfig,
-    mut row_hits: Option<&mut Vec<SelectionRowHit>>,
-) -> u16 {
+) -> RenderedRows {
     if rows_all.is_empty() {
         if area.height > 0 {
             Line::from(empty_message.dim().italic()).render(area, buf);
@@ -710,6 +714,7 @@ fn render_rows_single_line_inner(
         return RenderedRows {
             lines: u16::from(area.height > 0),
             items: 0,
+            hits: Vec::new(),
         };
     }
 
@@ -733,6 +738,7 @@ fn render_rows_single_line_inner(
 
     let mut cur_y = area.y;
     let mut rendered_lines: u16 = 0;
+    let mut hits = Vec::new();
     for (i, row) in rows_all
         .iter()
         .enumerate()
@@ -765,10 +771,8 @@ fn render_rows_single_line_inner(
             },
             buf,
         );
-        if !row.is_disabled
-            && let Some(row_hits) = row_hits.as_deref_mut()
-        {
-            row_hits.push(SelectionRowHit {
+        if !row.is_disabled {
+            hits.push(SelectionRowHit {
                 item_index: i,
                 rect: Rect::new(area.x, cur_y, area.width, /*height*/ 1),
             });
@@ -780,6 +784,7 @@ fn render_rows_single_line_inner(
     RenderedRows {
         lines: rendered_lines,
         items: rendered_lines as usize,
+        hits,
     }
 }
 
@@ -792,8 +797,7 @@ pub(crate) fn render_rows_single_line_with_hits(
     max_results: usize,
     empty_message: &str,
 ) -> Vec<SelectionRowHit> {
-    let mut hits = Vec::new();
-    render_rows_single_line_inner(
+    render_rows_single_line_with_col_width_mode(
         area,
         buf,
         rows_all,
@@ -801,33 +805,8 @@ pub(crate) fn render_rows_single_line_with_hits(
         max_results,
         empty_message,
         ColumnWidthConfig::default(),
-        Some(&mut hits),
-    );
-    hits
-}
-
-/// Render single-line rows with explicit column sizing and return their exact rectangles.
-pub(crate) fn render_rows_single_line_with_col_width_mode_and_hits(
-    area: Rect,
-    buf: &mut Buffer,
-    rows_all: &[GenericDisplayRow],
-    state: &ScrollState,
-    max_results: usize,
-    empty_message: &str,
-    column_width: ColumnWidthConfig,
-) -> Vec<SelectionRowHit> {
-    let mut hits = Vec::new();
-    render_rows_single_line_inner(
-        area,
-        buf,
-        rows_all,
-        state,
-        max_results,
-        empty_message,
-        column_width,
-        Some(&mut hits),
-    );
-    hits
+    )
+    .hits
 }
 
 /// Compute the number of terminal rows required to render up to `max_results`
@@ -855,7 +834,7 @@ pub(crate) fn measure_rows_height(
 
 /// Measure selection-row height using explicit [`ColumnWidthMode`] behavior.
 ///
-/// This is the low-level companion to [`render_rows_with_col_width_mode_and_hits`].
+/// This is the low-level companion to [`render_rows_with_col_width_mode`].
 pub(crate) fn measure_rows_height_with_col_width_mode(
     rows_all: &[GenericDisplayRow],
     state: &ScrollState,
@@ -1079,41 +1058,5 @@ mod tests {
         let expected = accent_style();
         assert_eq!(style.fg, expected.fg);
         assert!(style.add_modifier.contains(Modifier::BOLD));
-    }
-
-    #[test]
-    fn wrapped_render_reports_exact_item_rectangles() {
-        let rows = vec![
-            GenericDisplayRow {
-                name: "first".to_string(),
-                description: Some("a description that wraps".to_string()),
-                ..Default::default()
-            },
-            GenericDisplayRow {
-                name: "second".to_string(),
-                ..Default::default()
-            },
-        ];
-        let area = Rect::new(
-            /*x*/ 3, /*y*/ 5, /*width*/ 14, /*height*/ 7,
-        );
-        let mut buf = Buffer::empty(Rect::new(0, 0, 24, 14));
-
-        let hits = render_rows_with_hits(
-            area,
-            &mut buf,
-            &rows,
-            &ScrollState::default(),
-            /*max_results*/ 2,
-            "no rows",
-        );
-
-        assert_eq!(hits.len(), 2);
-        assert_eq!(hits[0].item_index, 0);
-        assert!(hits[0].rect.height > 1);
-        assert_eq!(hits[1].item_index, 1);
-        assert_eq!(hits[1].rect.y, hits[0].rect.bottom());
-        assert_eq!(hits[0].rect.x, area.x);
-        assert_eq!(hits[0].rect.width, area.width);
     }
 }

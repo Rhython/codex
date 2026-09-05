@@ -476,7 +476,7 @@ where
             match cursor_position {
                 None => self.hide_cursor()?,
                 Some(position) => {
-                    self.set_cursor_style(cursor_style)?;
+                    self.set_cursor_style_with_repair(cursor_style)?;
                     self.set_cursor_position(position)?;
                     self.show_cursor()?;
                 }

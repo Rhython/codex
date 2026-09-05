@@ -1217,15 +1217,13 @@ impl BottomPane {
         if was_running {
             return;
         }
+        self.status_timer.reset(elapsed);
         if self.status.is_none() {
-            self.status = Some(
-                StatusIndicatorWidget::new(
-                    self.app_event_tx.clone(),
-                    self.frame_requester.clone(),
-                    self.animations_enabled,
-                )
-                .with_elapsed(elapsed),
-            );
+            self.status = Some(StatusIndicatorWidget::new(
+                self.app_event_tx.clone(),
+                self.frame_requester.clone(),
+                self.animations_enabled,
+            ));
         }
         if let Some(status) = self.status.as_mut() {
             status.set_interrupt_hint_visible(/*visible*/ true);
@@ -1243,10 +1241,8 @@ impl BottomPane {
             return;
         }
         self.ensure_status_indicator();
-        if let Some(status) = self.status.as_mut() {
-            status.restore_elapsed(elapsed);
-            self.request_redraw();
-        }
+        self.status_timer.restore_elapsed(elapsed);
+        self.request_redraw();
     }
 
     pub(crate) fn set_queue_submissions(&mut self, queue_submissions: bool) {

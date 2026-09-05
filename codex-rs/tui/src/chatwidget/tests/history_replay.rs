@@ -1648,9 +1648,9 @@ async fn replayed_in_progress_turn_preserves_server_elapsed_time() {
 
     let elapsed = chat
         .bottom_pane
-        .status_widget()
+        .status_elapsed()
         .expect("status indicator should be visible")
-        .elapsed_seconds();
+        .as_secs();
     assert!(
         (75..=77).contains(&elapsed),
         "expected replayed timer near 75s, got {elapsed}s"
