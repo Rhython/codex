@@ -195,8 +195,8 @@ impl ChatWidget {
                 .as_renderable_with_composer_right_reserve(active_cell_right_reserve)
         };
         bottom.inset(Insets::tlbr(
-                /*top*/ 1, /*left*/ 0, /*bottom*/ 0, /*right*/ 0,
-            ))
+            /*top*/ 1, /*left*/ 0, /*bottom*/ 0, /*right*/ 0,
+        ))
     }
 
     /// Returns the mutable-lifecycle cell currently rendered above the composer in fullscreen.

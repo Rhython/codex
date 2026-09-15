@@ -942,10 +942,12 @@ impl Default for Tui {
         Self {
             notification_settings: TuiNotificationSettings::default(),
             animations: true,
+            whimsy: true,
             show_tooltips: true,
             auto_recap: true,
             disable_paste_burst: None,
             vim_mode_default: false,
+            question_esc_back: true,
             raw_output_mode: false,
             alternate_screen: AltScreenMode::default(),
             render_mode: TuiRenderMode::default(),

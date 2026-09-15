@@ -1142,7 +1142,9 @@ mod tests {
 
         // Apply the real Tui screen-return baseline to the unchanged physical main screen.
         // Matching spaces and letters in the picker must not leave /resume cells behind.
+        assert!(!tui.terminal.presented_frame_valid);
         *terminal.previous_buffer_mut() = tui.terminal.previous_buffer().clone();
+        terminal.presented_frame_valid = tui.terminal.presented_frame_valid;
         for _ in 0..2 {
             terminal
                 .draw(|frame| {

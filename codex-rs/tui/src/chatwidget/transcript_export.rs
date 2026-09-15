@@ -5,7 +5,10 @@ use crate::app_event::TranscriptExportDestination;
 
 impl ChatWidget {
     pub(crate) fn copy_fullscreen_selection(&mut self, text: &str) -> Result<(), String> {
-        match crate::clipboard_copy::copy_to_clipboard(text) {
+        match crate::clipboard_copy::copy_to_clipboard(
+            text,
+            crate::clipboard_copy::CopyFormat::PlainText,
+        ) {
             Ok(lease) => {
                 self.clipboard_lease = lease;
                 Ok(())
