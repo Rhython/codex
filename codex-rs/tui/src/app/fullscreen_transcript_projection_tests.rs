@@ -188,7 +188,7 @@ fn later_lifecycle_fragment_replaces_prior_fullscreen_block() {
 }
 
 #[test]
-fn file_changes_render_as_ordinary_history_without_output_blocks() {
+fn short_file_changes_keep_the_complete_diff_preview() {
     let thread_id = ThreadId::new();
     let mut state = FullscreenOutputBlocksState::new(GlobalFoldMode::Auto);
     let changes = HashMap::from([(
@@ -223,7 +223,8 @@ fn file_changes_render_as_ordinary_history_without_output_blocks() {
         },
     );
 
-    assert!(projected.output_blocks.is_empty());
+    assert_eq!(projected.output_blocks.len(), 1);
+    assert!(!projected.output_blocks[0].meta.can_expand);
     let lines = projected
         .visible_lines(/*scroll_top*/ 0, projected.total_rows)
         .into_iter()

@@ -1,0 +1,10 @@
+---
+source: tui/src/history_cell/mcp_fullscreen_tests.rs
+expression: "full.iter().map(|line|\nline.spans.iter().map(|span|\nspan.content.as_ref()).collect::<String>()).collect::<Vec<_>>().join(\"\\n\")"
+---
+  │
+    docs.search({"query"
+    :"fullscreen"})
+  └ 中文输出
+    abcdefghijklmnopqrst
+    uvwxyz0123456789

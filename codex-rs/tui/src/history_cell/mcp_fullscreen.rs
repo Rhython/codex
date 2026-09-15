@@ -82,121 +82,87 @@ impl FullscreenOutputBlock for McpToolCallCell {
         .into()
     }
 
-    fn preview(&self, width: u16, max_lines: usize) -> Vec<Line<'static>> {
-        let start = self.fullscreen_body_line_count.saturating_sub(max_lines);
-        self.body(width, start..self.fullscreen_body_line_count)
+    fn body_line_count(&self, width: u16) -> usize {
+        self.fullscreen_rows(width).count()
     }
 
-    fn body(&self, _width: u16, range: Range<usize>) -> Vec<Line<'static>> {
-        let range = range.start.min(self.fullscreen_body_line_count)
-            ..range.end.min(self.fullscreen_body_line_count);
-        if range.start >= range.end {
-            return Vec::new();
-        }
+    fn preview_line_count(&self, width: u16, max_lines: usize) -> usize {
+        self.fullscreen_rows(width).take(max_lines).count()
+    }
 
-        let mut lines = Vec::with_capacity(range.end - range.start);
-        let mut index = 0usize;
-        if range.start == 0 {
-            let mut invocation = line_to_static(&format_mcp_invocation(&self.invocation));
-            invocation.spans.insert(0, "  │ ".dim());
-            lines.push(invocation);
-        }
-        index = index.saturating_add(1);
+    fn preview(&self, width: u16, max_lines: usize) -> Vec<Line<'static>> {
+        let count = self.body_line_count(width);
+        self.body(width, count.saturating_sub(max_lines)..count)
+    }
 
-        match self.result.as_ref() {
-            Some(Ok(McpToolResult { content, .. })) => {
-                let node_repl = self.result_kind() == McpResultKind::NodeRepl;
-                let mut first_detail = true;
-                'blocks: for (block_index, block) in content.iter().enumerate() {
-                    let block_line_count = self
-                        .fullscreen_detail_line_counts
-                        .get(block_index)
-                        .copied()
-                        .unwrap_or(0);
-                    if index.saturating_add(block_line_count) <= range.start {
-                        index = index.saturating_add(block_line_count);
-                        first_detail &= block_line_count == 0;
-                        continue;
-                    }
-                    if index >= range.end {
-                        break;
-                    }
-                    let text = if node_repl && let Some(output) = block.text() {
-                        Cow::Borrowed(output.trim_end_matches('\n'))
-                    } else {
-                        Cow::Owned(block.render(FULLSCREEN_MCP_DETAIL_WIDTH))
-                    };
-                    for segment in text.split('\n') {
-                        if index >= range.end {
-                            break 'blocks;
-                        }
-                        if index >= range.start {
-                            lines.push(
-                                vec![
-                                    if first_detail {
-                                        "  └ ".dim()
-                                    } else {
-                                        "    ".into()
-                                    },
-                                    segment.to_string().dim(),
-                                ]
-                                .into(),
-                            );
-                        }
-                        first_detail = false;
-                        index = index.saturating_add(1);
-                    }
-                }
-            }
-            Some(Err(error)) => {
-                if index >= range.end {
-                    return lines;
-                }
-                let error_line_count = self
-                    .fullscreen_detail_line_counts
-                    .first()
-                    .copied()
-                    .unwrap_or(0);
-                if index.saturating_add(error_line_count) <= range.start {
-                    return lines;
-                }
-                let error = format!("Error: {error}");
-                let error = if self.result_kind() == McpResultKind::NodeRepl {
-                    error
-                } else {
-                    format_and_truncate_tool_result(
-                        &error,
-                        TOOL_CALL_MAX_LINES,
-                        FULLSCREEN_MCP_DETAIL_WIDTH,
-                    )
-                };
-                for (offset, segment) in error.split('\n').enumerate() {
-                    let line_index = index.saturating_add(offset);
-                    if line_index >= range.end {
-                        break;
-                    }
-                    if line_index >= range.start {
-                        lines.push(
-                            vec![
-                                if offset == 0 {
-                                    "  └ ".dim()
-                                } else {
-                                    "    ".into()
-                                },
-                                segment.to_string().dim(),
-                            ]
-                            .into(),
-                        );
-                    }
-                }
-            }
-            None => {}
-        }
-        lines
+    fn body(&self, width: u16, range: Range<usize>) -> Vec<Line<'static>> {
+        self.fullscreen_rows(width)
+            .skip(range.start)
+            .take(range.end.saturating_sub(range.start))
+            .collect()
     }
 }
 
 impl McpToolCallCell {
+    fn fullscreen_rows(&self, width: u16) -> impl Iterator<Item = Line<'static>> + '_ {
+        let mut invocation = line_to_static(&format_mcp_invocation(&self.invocation));
+        invocation.spans.insert(0, "  │ ".dim());
+        let node_repl = self.result_kind() == McpResultKind::NodeRepl;
+        let details = self
+            .result
+            .iter()
+            .flat_map(move |result| match result {
+                Ok(McpToolResult { content, .. }) => {
+                    itertools::Either::Left(content.iter().map(move |block| {
+                        if node_repl && let Some(output) = block.text() {
+                            Cow::Borrowed(output.trim_end_matches('\n'))
+                        } else {
+                            Cow::Owned(block.render(FULLSCREEN_MCP_DETAIL_WIDTH))
+                        }
+                    }))
+                }
+                Err(error) => itertools::Either::Right(std::iter::once({
+                    let error = format!("Error: {error}");
+                    Cow::Owned(if node_repl {
+                        error
+                    } else {
+                        format_and_truncate_tool_result(
+                            &error,
+                            TOOL_CALL_MAX_LINES,
+                            FULLSCREEN_MCP_DETAIL_WIDTH,
+                        )
+                    })
+                })),
+            })
+            .flat_map(|text| {
+                let mut start = 0usize;
+                std::iter::from_fn(move || {
+                    if start > text.len() {
+                        return None;
+                    }
+                    let end = text[start..]
+                        .find('\n')
+                        .map_or(text.len(), |offset| start + offset);
+                    let line = text[start..end].to_string();
+                    start = end.saturating_add(1);
+                    Some(line)
+                })
+            })
+            .enumerate()
+            .map(|(index, text)| {
+                vec![
+                    if index == 0 {
+                        "  └ ".dim()
+                    } else {
+                        "    ".into()
+                    },
+                    text.dim(),
+                ]
+                .into()
+            });
+        crate::history_cell::wrap_output_lines(std::iter::once(invocation).chain(details), width)
+    }
+
     pub(super) fn refresh_fullscreen_body_metadata(&mut self) {
         self.fullscreen_detail_line_counts = match self.result.as_ref() {
             Some(Ok(McpToolResult { content, .. })) => {

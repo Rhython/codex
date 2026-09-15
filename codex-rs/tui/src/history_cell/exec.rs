@@ -143,23 +143,33 @@ impl FullscreenOutputBlock for UnifiedExecInteractionCell {
         .into()
     }
 
-    fn preview(&self, width: u16, max_lines: usize) -> Vec<Line<'static>> {
-        let line_count = self.stdin.lines().count();
-        self.body(width, line_count.saturating_sub(max_lines)..line_count)
+    fn body_line_count(&self, width: u16) -> usize {
+        self.fullscreen_rows(width).count()
     }
 
-    fn body(&self, _width: u16, range: Range<usize>) -> Vec<Line<'static>> {
-        let line_count = self.stdin.lines().count();
-        let start = range.start.min(line_count);
-        let end = range.end.min(line_count).max(start);
-        self.stdin
-            .lines()
-            .skip(start)
-            .take(end.saturating_sub(start))
-            .enumerate()
-            .map(|(index, line)| {
+    fn preview_line_count(&self, width: u16, max_lines: usize) -> usize {
+        self.fullscreen_rows(width).take(max_lines).count()
+    }
+
+    fn preview(&self, width: u16, max_lines: usize) -> Vec<Line<'static>> {
+        let count = self.body_line_count(width);
+        self.body(width, count.saturating_sub(max_lines)..count)
+    }
+
+    fn body(&self, width: u16, range: Range<usize>) -> Vec<Line<'static>> {
+        self.fullscreen_rows(width)
+            .skip(range.start)
+            .take(range.end.saturating_sub(range.start))
+            .collect()
+    }
+}
+
+impl UnifiedExecInteractionCell {
+    fn fullscreen_rows(&self, width: u16) -> impl Iterator<Item = Line<'static>> + '_ {
+        wrap_output_lines(
+            self.stdin.lines().enumerate().map(|(index, line)| {
                 vec![
-                    if start == 0 && index == 0 {
+                    if index == 0 {
                         "  └ ".dim()
                     } else {
                         "    ".into()
@@ -167,8 +177,9 @@ impl FullscreenOutputBlock for UnifiedExecInteractionCell {
                     line.to_string().into(),
                 ]
                 .into()
-            })
-            .collect()
+            }),
+            width,
+        )
     }
 }
 

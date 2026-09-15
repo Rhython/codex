@@ -1,0 +1,5 @@
+---
+source: tui/src/app/fullscreen_compact_tests.rs
+expression: text(&collapsed)
+---
+● ▸ Ran 2 commands

@@ -26,6 +26,9 @@ use crate::history_cell::OutputBlockKey;
 use crate::history_cell::TranscriptEntryId;
 use crate::history_cell::TurnDividerKind;
 
+#[path = "fullscreen_compact.rs"]
+mod compact;
+
 const RUNNING_PREVIEW_LINES: usize = 2;
 const ERROR_PREVIEW_LINES: usize = 3;
 
@@ -53,6 +56,7 @@ pub(super) struct FullscreenTranscriptLayout {
     pub(super) output_blocks: Vec<ProjectedOutputBlock>,
     pub(super) user_prompts: Vec<ProjectedUserPrompt>,
     pub(super) ordered_output_keys: Vec<OutputBlockKey>,
+    pub(super) retained_output_keys: Vec<OutputBlockKey>,
     pub(super) total_rows: usize,
     width: u16,
     render_mode: HistoryRenderMode,
@@ -81,10 +85,15 @@ enum ProjectedSourceIndex {
 #[derive(Debug)]
 enum ProjectedSource {
     Cell(ProjectedSourceIndex),
+    Prepared {
+        lines: Vec<Line<'static>>,
+        expanded: bool,
+    },
     Output {
         source: ProjectedSourceIndex,
         presentation: ResolvedBlockPresentation,
         focused: bool,
+        body_limit: Option<usize>,
     },
 }
 
@@ -138,6 +147,16 @@ pub(super) fn project_fullscreen_transcript<'a>(
             && let (Some(thread_id), Some(output)) = (thread_id, cell.fullscreen_output_block())
         {
             let mut meta = output.meta();
+            if !meta.can_expand {
+                let compact_rows = match meta.lifecycle {
+                    crate::history_cell::OutputBlockLifecycle::Running => RUNNING_PREVIEW_LINES,
+                    crate::history_cell::OutputBlockLifecycle::Succeeded => 1,
+                    crate::history_cell::OutputBlockLifecycle::Failed { .. }
+                    | crate::history_cell::OutputBlockLifecycle::Cancelled
+                    | crate::history_cell::OutputBlockLifecycle::Stopped => ERROR_PREVIEW_LINES,
+                };
+                meta.can_expand = output.body_line_count(width) > compact_rows;
+            }
             let id = OutputBlockId::new(thread_id, meta.key.clone());
             let presentation = output_state
                 .presentation(&id, &meta)
@@ -171,6 +190,7 @@ pub(super) fn project_fullscreen_transcript<'a>(
                     source,
                     presentation,
                     focused,
+                    body_limit: None,
                 },
                 separator: 0,
                 content_height,
@@ -203,6 +223,13 @@ pub(super) fn project_fullscreen_transcript<'a>(
                     .unwrap_or(u64::MAX)
                     .saturating_add(1),
             });
+        if render_mode == HistoryRenderMode::Rich
+            && let Some(thread_id) = thread_id
+            && let Some(item) = compact::edit_item(cell, &entry_id, thread_id, width, output_state)
+        {
+            items.push(item);
+            continue;
+        }
         let height = measure_cell(cell, is_active, &entry_id);
         if height == 0 {
             continue;
@@ -227,6 +254,12 @@ pub(super) fn project_fullscreen_transcript<'a>(
         });
     }
 
+    let mut retained_output_keys = items
+        .iter()
+        .filter_map(|item| item.output.as_ref().map(|(id, _)| id.key.clone()))
+        .collect::<Vec<_>>();
+    let items = compact::group_commands(items, cells, active_cell, width, output_state);
+    let mut items = items;
     let mut layout_items = Vec::with_capacity(items.len());
     let mut output_blocks = Vec::new();
     let mut user_prompts = Vec::new();
@@ -253,12 +286,14 @@ pub(super) fn project_fullscreen_transcript<'a>(
                 meta: meta.clone(),
                 header_row,
                 end_row: total_rows,
-                expanded: item.content_height > 1
-                    && matches!(
-                        &item.source,
-                        ProjectedSource::Output { presentation, .. }
-                            if presentation.is_expanded()
-                    ),
+                expanded: matches!(
+                    &item.source,
+                    ProjectedSource::Output {
+                        presentation: ResolvedBlockPresentation::Expanded,
+                        body_limit: None,
+                        ..
+                    } | ProjectedSource::Prepared { expanded: true, .. }
+                ),
             });
         }
         if let Some((id, label)) = &item.user_prompt {
@@ -272,6 +307,7 @@ pub(super) fn project_fullscreen_transcript<'a>(
         previous_was_output = item.is_output_block;
     }
 
+    retained_output_keys.extend(ordered_output_keys.iter().cloned());
     FullscreenTranscriptProjection {
         data: Arc::new(FullscreenTranscriptLayout {
             items,
@@ -279,6 +315,7 @@ pub(super) fn project_fullscreen_transcript<'a>(
             output_blocks,
             user_prompts,
             ordered_output_keys,
+            retained_output_keys,
             total_rows,
             width,
             render_mode,
@@ -351,6 +388,9 @@ impl FullscreenTranscriptProjection<'_> {
         content_end: usize,
     ) -> Vec<Line<'static>> {
         match &item.source {
+            ProjectedSource::Prepared { lines, .. } => {
+                lines[content_start.min(lines.len())..content_end.min(lines.len())].to_vec()
+            }
             ProjectedSource::Cell(source) => {
                 let Some(cell) = self.source_cell(*source) else {
                     return Vec::new();
@@ -364,6 +404,7 @@ impl FullscreenTranscriptProjection<'_> {
                 source,
                 presentation,
                 focused,
+                body_limit,
             } => {
                 let Some(block) = self
                     .source_cell(*source)
@@ -374,7 +415,7 @@ impl FullscreenTranscriptProjection<'_> {
                 let meta = item.output.as_ref().map(|(_, meta)| meta);
                 let disclosure = if meta.is_none_or(|meta| !meta.can_expand) {
                     OutputBlockDisclosure::None
-                } else if presentation.is_expanded() {
+                } else if presentation.is_expanded() && body_limit.is_none() {
                     OutputBlockDisclosure::Expanded
                 } else {
                     OutputBlockDisclosure::Collapsed
@@ -405,12 +446,18 @@ impl FullscreenTranscriptProjection<'_> {
                             lines.extend(preview[start..end].iter().cloned());
                         }
                         ResolvedBlockPresentation::Expanded => {
-                            let available = meta.map_or(0, |meta| meta.available_body_lines);
+                            let total = meta.map_or(0, |meta| meta.available_body_lines);
+                            let available = body_limit.map_or(total, |limit| total.min(limit));
                             let range_start = body_start.min(available);
                             let range_end = body_end.min(available).max(range_start);
                             lines.extend(block.body(self.width, range_start..range_end));
-                            if body_end > available
-                                && body_start <= available
+                            if total > available && body_start <= available && body_end > available
+                            {
+                                lines.push(compact::omission_line(total - available, self.width));
+                            }
+                            let omission_row = available + usize::from(total > available);
+                            if body_end > omission_row
+                                && body_start <= omission_row
                                 && let Some(omitted) = meta
                                     .map(|meta| meta.permanently_omitted_lines)
                                     .filter(|omitted| *omitted > 0)
