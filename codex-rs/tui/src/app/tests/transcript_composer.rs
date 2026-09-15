@@ -121,7 +121,6 @@ async fn assert_transcript_close_repaints_inline_draft(mut app: App) -> Result<(
         .await?;
     let inline_viewport = tui.terminal.viewport_area;
     app.open_transcript_overlay(&mut tui);
-    tui.enter_alt_screen()?;
     app.insert_history_cell(
         &mut tui,
         Box::new(PlainHistoryCell::new(vec!["arrived in transcript".into()])),

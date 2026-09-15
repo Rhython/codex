@@ -421,7 +421,7 @@ fn rich_projection_hides_plain_dividers_and_keeps_labeled_dividers() {
         .collect::<String>();
 
     assert!(!text.contains(&"─".repeat(80)));
-    assert!(text.contains("Worked for 1m 01s"));
+    assert!(text.contains("Worked for 1m 1s"));
 }
 
 #[test]
@@ -430,6 +430,7 @@ fn projection_caches_bounded_user_prompt_descriptors() {
     let mut state = FullscreenOutputBlocksState::new(GlobalFoldMode::Auto);
     let cells: Vec<Arc<dyn HistoryCell>> = vec![
         Arc::new(UserHistoryCell {
+            spoken: false,
             message: "  inspect\n\tthis renderer  ".to_string(),
             text_elements: Vec::new(),
             local_image_paths: Vec::new(),

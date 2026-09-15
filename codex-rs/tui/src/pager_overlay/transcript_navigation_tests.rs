@@ -16,6 +16,7 @@ use crate::keymap::RuntimeKeymap;
 
 fn user(message: &str) -> Arc<dyn HistoryCell> {
     Arc::new(UserHistoryCell {
+        spoken: false,
         message: message.to_string(),
         text_elements: Vec::new(),
         local_image_paths: Vec::new(),

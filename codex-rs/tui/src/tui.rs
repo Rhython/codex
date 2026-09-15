@@ -940,11 +940,14 @@ impl Tui {
     /// Enter alternate screen and expand the viewport to full terminal size, saving the current
     /// inline viewport for restoration when leaving.
     pub fn enter_alt_screen(&mut self) -> Result<()> {
-        if !self.alt_screen_enabled || self.is_alt_screen_active() {
+        if !self.alt_screen_enabled {
             return Ok(());
         }
         if self.alt_screen_depth > 0 {
             self.alt_screen_depth = self.alt_screen_depth.saturating_add(1);
+            return Ok(());
+        }
+        if self.is_alt_screen_active() {
             return Ok(());
         }
         let saved_viewport = self.terminal.viewport_area;

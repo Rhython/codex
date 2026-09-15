@@ -52,7 +52,7 @@ impl App {
         let thread_id = self.current_displayed_thread_id();
         if key_event.code == KeyCode::Char('c')
             && key_event.modifiers.contains(KeyModifiers::CONTROL)
-            && let Some(text) = self.fullscreen.selected_text()
+            && let Some(text) = self.selected_fullscreen_text()
         {
             return self.copy_fullscreen_text(&text);
         }
@@ -215,8 +215,7 @@ impl App {
         }
         if let Some(action) = fullscreen_selection_copy_action(mouse_event.kind)
             && let Some(text) = self
-                .fullscreen
-                .selected_text()
+                .selected_fullscreen_text()
                 .filter(|text| !text.is_empty())
         {
             match action {
@@ -230,6 +229,7 @@ impl App {
         else {
             return false;
         };
+        let was_selecting = self.fullscreen.mouse.transcript_selection_drag().is_some();
         let result = self
             .fullscreen
             .mouse
@@ -237,6 +237,17 @@ impl App {
         let Some(gesture) = result.gesture else {
             return result.interaction_changed;
         };
+        if matches!(
+            gesture,
+            MouseGesture::Wheel {
+                target: MouseScrollTarget::Transcript,
+                ..
+            }
+        ) && !was_selecting
+            && let Some((origin, _)) = self.fullscreen.mouse.transcript_selection_drag()
+        {
+            self.fullscreen.start_selection(origin, origin);
+        }
         let thread_id = self.current_displayed_thread_id();
         let scroll_rows = match &gesture {
             MouseGesture::Wheel { direction, .. } => self.fullscreen.wheel_rows(
@@ -451,7 +462,7 @@ impl App {
             } => {
                 let changed = self.fullscreen.update_selection(position);
                 if self.config.tui_copy_on_select
-                    && let Some(text) = self.fullscreen.selected_text()
+                    && let Some(text) = self.selected_fullscreen_text()
                     && !text.is_empty()
                 {
                     self.copy_fullscreen_text(&text);
@@ -465,7 +476,7 @@ impl App {
             } => {
                 let changed = self.fullscreen.update_composer_selection(position);
                 if self.config.tui_copy_on_select
-                    && let Some(text) = self.fullscreen.selected_text()
+                    && let Some(text) = self.selected_fullscreen_text()
                     && !text.is_empty()
                 {
                     self.copy_fullscreen_text(&text);

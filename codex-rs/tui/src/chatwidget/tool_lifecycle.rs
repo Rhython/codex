@@ -177,8 +177,6 @@ impl ChatWidget {
             &self.config.cwd,
             lifecycle,
         ));
-        // Mark that actual work was done (patch applied)
-        self.transcript.had_work_activity = true;
     }
 
     pub(crate) fn handle_mcp_tool_call_started_now(&mut self, item: ThreadItem) {

@@ -289,6 +289,7 @@ async fn pinned_transcript_shows_sticky_prompt_and_bottom_action_snapshot() {
     app.active_thread_id = Some(thread_id);
     app.transcript_cells = vec![
         Arc::new(history_cell::UserHistoryCell {
+            spoken: false,
             message: "Inspect\n  the fullscreen renderer".to_string(),
             text_elements: Vec::new(),
             local_image_paths: Vec::new(),

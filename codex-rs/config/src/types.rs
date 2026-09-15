@@ -961,6 +961,7 @@ impl Default for Tui {
             animations: true,
             whimsy: true,
             show_tooltips: true,
+            show_server_version_notice: true,
             auto_recap: true,
             disable_paste_burst: None,
             vim_mode_default: false,
