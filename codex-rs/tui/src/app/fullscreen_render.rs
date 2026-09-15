@@ -262,15 +262,11 @@ impl App {
             area.width,
             transcript_height,
         );
-        Paragraph::new(visible_lines).render(transcript_area, buf);
         let transcript_snapshot = FullscreenTranscriptSnapshot {
             area: transcript_area,
             scroll_top,
             lines: visible_plain_lines,
         };
-        if let Some(selection) = self.fullscreen.selection {
-            render_fullscreen_selection(selection, &transcript_snapshot, buf);
-        }
         hit_map.push(MouseHitRegion::scroll_surface(
             transcript_area,
             InteractionLayer::TranscriptContent,
@@ -281,13 +277,9 @@ impl App {
             InteractionLayer::TranscriptContent,
             MouseAction::BeginTextSelection,
         ));
-        let scrollbar = render_fullscreen_scrollbar(
-            transcript_area,
-            projection.total_rows,
-            scroll_top,
-            buf,
-            hit_map,
-        );
+        let has_scrollbar = transcript_area.width >= 2
+            && transcript_area.height >= 2
+            && projection.total_rows > usize::from(transcript_area.height);
         for block in &projection.output_blocks {
             let visible_start = block.header_row.max(scroll_top);
             let visible_end = block
@@ -303,7 +295,7 @@ impl App {
                 let horizontal_inset = u16::from(transcript_area.width > 2);
                 let surface_width = transcript_area
                     .width
-                    .saturating_sub(u16::from(scrollbar.is_some()))
+                    .saturating_sub(u16::from(has_scrollbar))
                     .saturating_sub(horizontal_inset.saturating_mul(2));
                 let surface = Rect::new(
                     transcript_area.x.saturating_add(horizontal_inset),
@@ -311,7 +303,9 @@ impl App {
                     surface_width,
                     u16::try_from(visible_end.saturating_sub(visible_start)).unwrap_or(u16::MAX),
                 );
-                buf.set_style(surface, crate::style::fullscreen_muted_surface_style());
+                if block.meta.key.kind != crate::history_cell::OutputBlockKind::Edit {
+                    buf.set_style(surface, crate::style::fullscreen_muted_surface_style());
+                }
                 if self.fullscreen.mouse.mode() == MouseMode::Full {
                     hit_map.push(MouseHitRegion::click_and_drag(
                         surface,
@@ -327,6 +321,35 @@ impl App {
                 ));
             }
         }
+        // Paint row backgrounds after block surfaces, before styled glyphs and selection.
+        for (offset, line) in visible_lines.iter().enumerate() {
+            if line.style.bg.is_some() {
+                let row = Rect::new(
+                    transcript_area.x,
+                    transcript_area.y + offset as u16,
+                    transcript_area.width,
+                    /*height*/ 1,
+                );
+                buf.set_style(row, ratatui::style::Style::reset().patch(line.style));
+            }
+        }
+        Paragraph::new(visible_lines).render(transcript_area, buf);
+        if let Some((_, position)) = self.fullscreen.mouse.transcript_selection_drag()
+            && let Some(focus) = transcript_snapshot.clamped_point_at(position)
+            && let Some(selection) = self.fullscreen.selection.as_mut()
+        {
+            selection.focus = focus;
+        }
+        if let Some(selection) = self.fullscreen.selection {
+            render_fullscreen_selection(selection, &transcript_snapshot, buf);
+        }
+        let scrollbar = render_fullscreen_scrollbar(
+            transcript_area,
+            projection.total_rows,
+            scroll_top,
+            buf,
+            hit_map,
+        );
         register_fullscreen_link_regions(transcript_area, buf, hit_map);
         if follow_height > 0 {
             let binding = crate::keymap::primary_binding(&self.keymap.pager.fullscreen_jump_bottom)

@@ -228,6 +228,7 @@ mod fullscreen_interaction;
 mod fullscreen_mouse;
 mod fullscreen_output_blocks;
 mod fullscreen_render;
+mod fullscreen_selection;
 mod fullscreen_transcript_projection;
 mod fullscreen_viewport;
 mod history_pagination;

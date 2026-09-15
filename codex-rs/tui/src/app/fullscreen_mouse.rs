@@ -418,6 +418,20 @@ impl MouseInteractionState {
         self.pressed.as_ref().map(|pressed| &pressed.target.action)
     }
 
+    /// Captured transcript drag coordinates survive wheel scrolling and replacement hit maps.
+    pub(crate) fn transcript_selection_drag(&self) -> Option<(Position, Position)> {
+        self.pressed
+            .as_ref()
+            .filter(|pressed| {
+                pressed.dragging
+                    && matches!(
+                        pressed.target.action,
+                        MouseAction::BeginTextSelection | MouseAction::ToggleOutputBlock(_)
+                    )
+            })
+            .map(|pressed| (pressed.origin, pressed.last_position))
+    }
+
     /// Publishes the hit map for a successful frame commit.
     ///
     /// Older or duplicate frame ids cannot replace the currently presented map. A valid new map
@@ -537,14 +551,53 @@ impl MouseInteractionState {
         position: Position,
         direction: MouseWheelDirection,
     ) -> MouseEventResult {
-        let Some(target) = self
+        let target = self
             .presented
             .as_ref()
-            .and_then(|map| map.scroll_target_at(position))
-        else {
+            .and_then(|map| map.scroll_target_at(position));
+        let captures_transcript = self.pressed.as_ref().is_some_and(|pressed| {
+            matches!(
+                pressed.target.action,
+                MouseAction::BeginTextSelection | MouseAction::ToggleOutputBlock(_)
+            )
+        });
+        let target = if captures_transcript
+            && !matches!(
+                target,
+                Some(
+                    MouseScrollTarget::Popup
+                        | MouseScrollTarget::ModalOverlay
+                        | MouseScrollTarget::ActiveBottomView
+                )
+            ) {
+            Some(MouseScrollTarget::Transcript)
+        } else {
+            target
+        };
+        let Some(target) = target else {
             return MouseEventResult::default();
         };
-        let interaction_changed = self.pressed.take().is_some();
+        let interaction_changed = if target == MouseScrollTarget::Transcript
+            && matches!(
+                direction,
+                MouseWheelDirection::Up | MouseWheelDirection::Down
+            )
+            && let Some(pressed) = self.pressed.as_mut().filter(|pressed| {
+                matches!(
+                    pressed.target.action,
+                    MouseAction::BeginTextSelection | MouseAction::ToggleOutputBlock(_)
+                )
+            }) {
+            pressed.dragging = true;
+            pressed.last_position = position;
+            // Capture the transcript, so the source block may scroll completely offscreen.
+            pressed.target.action = MouseAction::BeginTextSelection;
+            pressed.behavior = MouseRegionBehavior::Drag;
+            self.last_click = None;
+            true
+        } else {
+            self.pressed.take().is_some()
+        };
         MouseEventResult {
             consumed: true,
             interaction_changed,

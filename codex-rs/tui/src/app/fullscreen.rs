@@ -228,7 +228,7 @@ impl FullscreenState {
         let Some(snapshot) = self.transcript_snapshot.as_ref() else {
             return false;
         };
-        let Some(focus) = snapshot.point_at(position) else {
+        let Some(focus) = snapshot.clamped_point_at(position) else {
             return false;
         };
         let Some(selection) = self.selection.as_mut() else {
@@ -441,7 +441,7 @@ pub(super) struct FullscreenTranscriptSelection {
 }
 
 impl FullscreenTranscriptSelection {
-    fn ordered(self) -> (FullscreenTranscriptPoint, FullscreenTranscriptPoint) {
+    pub(super) fn ordered(self) -> (FullscreenTranscriptPoint, FullscreenTranscriptPoint) {
         if self.anchor <= self.focus {
             (self.anchor, self.focus)
         } else {
@@ -458,7 +458,10 @@ pub(super) struct FullscreenTranscriptSnapshot {
 }
 
 impl FullscreenTranscriptSnapshot {
-    fn point_at(&self, position: ratatui::layout::Position) -> Option<FullscreenTranscriptPoint> {
+    pub(super) fn point_at(
+        &self,
+        position: ratatui::layout::Position,
+    ) -> Option<FullscreenTranscriptPoint> {
         if position.x < self.area.x
             || position.x >= self.area.right()
             || position.y < self.area.y
