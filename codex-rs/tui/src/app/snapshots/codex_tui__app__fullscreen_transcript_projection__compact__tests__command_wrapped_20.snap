@@ -1,0 +1,14 @@
+---
+source: tui/src/app/fullscreen_compact_tests.rs
+expression: text(&projection)
+---
+● ▾ Ran 1 command
+● Ran 1 command · 1…
+  │ 'echo 中文输出以
+    及很长的连续字符
+    串'
+  └ 长行内容
+    abcdefghijklmnop
+    qrstuvwxyz012345
+    6789
+    ✓ • 25ms

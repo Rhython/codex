@@ -68,34 +68,48 @@ impl FullscreenOutputBlock for WebSearchCell {
         .into()
     }
 
-    fn preview(&self, width: u16, max_lines: usize) -> Vec<Line<'static>> {
-        let line_count = self.fullscreen_body_queries().len();
-        self.body(width, line_count.saturating_sub(max_lines)..line_count)
+    fn body_line_count(&self, width: u16) -> usize {
+        self.fullscreen_rows(width).count()
     }
 
-    fn body(&self, _width: u16, range: Range<usize>) -> Vec<Line<'static>> {
-        let queries = self.fullscreen_body_queries();
-        let start = range.start.min(queries.len());
-        let end = range.end.min(queries.len()).max(start);
-        queries[start..end]
-            .iter()
-            .enumerate()
-            .map(|(index, query)| {
-                vec![
-                    if start.saturating_add(index) == 0 {
-                        "  └ ".dim()
-                    } else {
-                        "    ".into()
-                    },
-                    query.clone().dim(),
-                ]
-                .into()
-            })
+    fn preview_line_count(&self, width: u16, max_lines: usize) -> usize {
+        self.fullscreen_rows(width).take(max_lines).count()
+    }
+
+    fn preview(&self, width: u16, max_lines: usize) -> Vec<Line<'static>> {
+        let count = self.body_line_count(width);
+        self.body(width, count.saturating_sub(max_lines)..count)
+    }
+
+    fn body(&self, width: u16, range: Range<usize>) -> Vec<Line<'static>> {
+        self.fullscreen_rows(width)
+            .skip(range.start)
+            .take(range.end.saturating_sub(range.start))
             .collect()
     }
 }
 
 impl WebSearchCell {
+    fn fullscreen_rows(&self, width: u16) -> impl Iterator<Item = Line<'static>> + '_ {
+        crate::history_cell::wrap_output_lines(
+            self.fullscreen_body_queries()
+                .iter()
+                .enumerate()
+                .map(|(index, query)| {
+                    vec![
+                        if index == 0 {
+                            "  └ ".dim()
+                        } else {
+                            "    ".into()
+                        },
+                        query.clone().dim(),
+                    ]
+                    .into()
+                }),
+            width,
+        )
+    }
+
     fn fullscreen_body_queries(&self) -> &[String] {
         let Some(WebSearchAction::Search {
             queries: Some(queries),

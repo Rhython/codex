@@ -158,7 +158,7 @@ impl App {
         if let Some(thread_id) = thread_id {
             self.fullscreen
                 .output_blocks
-                .retain_blocks(thread_id, projection.ordered_output_keys.iter().cloned());
+                .retain_blocks(thread_id, projection.retained_output_keys.iter().cloned());
         }
 
         let bottom = self.chat_widget.fullscreen_bottom_renderable();

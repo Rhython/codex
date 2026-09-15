@@ -1,0 +1,9 @@
+---
+source: tui/src/app/fullscreen_compact_tests.rs
+expression: text(&projection)
+---
+● ▸ Ran 1 command
+
+Explanation
+
+● ▸ Ran 1 command

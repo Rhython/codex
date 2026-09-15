@@ -69,80 +69,80 @@ impl FullscreenOutputBlock for ExecCell {
         .into()
     }
 
-    fn preview(&self, width: u16, max_lines: usize) -> Vec<Line<'static>> {
-        let line_count = self.fullscreen_body_line_count();
-        self.body(width, line_count.saturating_sub(max_lines)..line_count)
+    fn command_count(&self) -> usize {
+        self.calls.len()
     }
 
-    fn body(&self, _width: u16, range: Range<usize>) -> Vec<Line<'static>> {
-        let available_body_lines = self.fullscreen_body_line_count();
-        let range = range.start.min(available_body_lines)..range.end.min(available_body_lines);
-        if range.start >= range.end {
-            return Vec::new();
-        }
-        let mut lines = Vec::with_capacity(range.end - range.start);
-        let mut index = 0usize;
-        'calls: for call in &self.calls {
-            let script = strip_bash_lc_and_escape(&call.command);
-            for mut line in highlight_bash_to_lines(&script) {
-                if index >= range.end {
-                    break 'calls;
-                }
-                if index >= range.start {
-                    line.spans.insert(0, "  │ ".dim());
-                    lines.push(line);
-                }
-                index = index.saturating_add(1);
-            }
+    fn body_line_count(&self, width: u16) -> usize {
+        crate::history_cell::wrap_output_lines(self.fullscreen_logical_lines(), width).count()
+    }
 
-            if let Some(output) = call.output.as_ref() {
-                if !call.is_unified_exec_interaction() {
-                    let mut output_index = 0usize;
-                    for raw in output.lines() {
-                        if index >= range.end {
-                            break 'calls;
-                        }
-                        if index >= range.start {
-                            let mut line = ansi_escape_line(raw.as_ref());
-                            line.spans.insert(
-                                0,
-                                if output_index == 0 {
-                                    "  └ ".dim()
-                                } else {
-                                    "    ".into()
-                                },
-                            );
-                            lines.push(line);
-                        }
-                        output_index = output_index.saturating_add(1);
-                        index = index.saturating_add(1);
-                    }
-                }
+    fn preview_line_count(&self, width: u16, max_lines: usize) -> usize {
+        crate::history_cell::wrap_output_lines(self.fullscreen_logical_lines(), width)
+            .take(max_lines)
+            .count()
+    }
 
-                if let Some(duration) = call.duration {
-                    if index >= range.end {
-                        break 'calls;
-                    }
-                    if index >= range.start {
-                        let mut spans = vec!["    ".into()];
-                        if output.exit_code == 0 {
-                            spans.push("✓".green().bold());
-                        } else {
-                            spans.push("✗".red().bold());
-                            spans.push(format!(" ({})", output.exit_code).into());
-                        }
-                        spans.push(format!(" • {}", format_duration(duration)).dim());
-                        lines.push(spans.into());
-                    }
-                    index = index.saturating_add(1);
-                }
-            }
-        }
-        lines
+    fn preview(&self, width: u16, max_lines: usize) -> Vec<Line<'static>> {
+        let count = self.body_line_count(width);
+        self.body(width, count.saturating_sub(max_lines)..count)
+    }
+
+    fn body(&self, width: u16, range: Range<usize>) -> Vec<Line<'static>> {
+        crate::history_cell::wrap_output_lines(self.fullscreen_logical_lines(), width)
+            .skip(range.start)
+            .take(range.end.saturating_sub(range.start))
+            .collect()
     }
 }
 
 impl ExecCell {
+    fn fullscreen_logical_lines(&self) -> impl Iterator<Item = Line<'static>> + '_ {
+        self.calls.iter().flat_map(|call| {
+            let script = strip_bash_lc_and_escape(&call.command);
+            let commands = highlight_bash_to_lines(&script)
+                .into_iter()
+                .map(|mut line| {
+                    line.spans.insert(0, "  │ ".dim());
+                    line
+                });
+            let output = call
+                .output
+                .iter()
+                .filter(|_| !call.is_unified_exec_interaction())
+                .flat_map(super::model::CommandOutput::lines)
+                .enumerate()
+                .map(|(index, raw)| {
+                    let mut line = ansi_escape_line(raw.as_ref());
+                    line.spans.insert(
+                        0,
+                        if index == 0 {
+                            "  └ ".dim()
+                        } else {
+                            "    ".into()
+                        },
+                    );
+                    line
+                });
+            let duration = call
+                .output
+                .as_ref()
+                .zip(call.duration)
+                .map(|(output, duration)| {
+                    let mut spans = vec!["    ".into()];
+                    if output.exit_code == 0 {
+                        spans.push("✓".green().bold());
+                    } else {
+                        spans.push("✗".red().bold());
+                        spans.push(format!(" ({})", output.exit_code).into());
+                    }
+                    spans.push(format!(" • {}", format_duration(duration)).dim());
+                    Line::from(spans)
+                });
+            commands.chain(output).chain(duration)
+        })
+    }
+
     fn fullscreen_lifecycle(&self) -> OutputBlockLifecycle {
         if self.is_active() {
             return OutputBlockLifecycle::Running;

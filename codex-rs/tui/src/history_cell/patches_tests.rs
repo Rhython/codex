@@ -76,7 +76,7 @@ fn image_generation_keeps_its_fullscreen_output_contract() {
             .iter()
             .map(line_text)
             .collect::<Vec<_>>(),
-        vec!["  └ A small blue square"]
+        vec!["  └ A small blue", "    square"]
     );
     assert_eq!(
         failed.meta().lifecycle,

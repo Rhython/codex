@@ -23,6 +23,8 @@ const MAX_SUMMARY_INPUT_CHARS: usize = 4096;
 #[derive(Clone, Copy, Debug, Eq, Hash, PartialEq)]
 pub(crate) enum OutputBlockKind {
     Exec,
+    ExecGroup,
+    Edit,
     Mcp,
     Search,
     Hook,
@@ -101,7 +103,7 @@ pub(crate) struct FullscreenOutputBlockMeta {
     pub(crate) lifecycle: OutputBlockLifecycle,
     /// Whether the compact projection hides locally available detail.
     pub(crate) can_expand: bool,
-    /// Locally retained logical body lines. Terminal wrapping is applied after range selection.
+    /// Locally retained logical body lines; layout resolves wrapped rows at the current width.
     pub(crate) available_body_lines: usize,
     /// Logical lines discarded by an upstream storage cap, not merely hidden by the UI.
     pub(crate) permanently_omitted_lines: usize,
@@ -156,12 +158,17 @@ impl OutputBlockDisclosure {
 /// Read-only fullscreen projection implemented by structured activity cells.
 ///
 /// Implementations must keep [`Self::meta`] cheap, return a stable key for the cell's entire
-/// lifecycle, and ensure `body(range)` only allocates the requested logical range. Concatenating
+/// lifecycle, and ensure `body(range)` only retains the requested terminal rows. Concatenating
 /// adjacent ranges must produce the same locally available projection as requesting their union.
 /// Storage-level omissions are reported separately in metadata and must not be presented as
 /// locally expandable rows. Inline `HistoryCell` methods must remain independent of this trait.
 pub(crate) trait FullscreenOutputBlock: Send + Sync {
     fn meta(&self) -> FullscreenOutputBlockMeta;
+
+    /// Number of commands eligible for adjacent command grouping; zero for other activity.
+    fn command_count(&self) -> usize {
+        0
+    }
 
     /// Returns the number of body rows produced at `width` when the block is expanded.
     ///
@@ -185,8 +192,24 @@ pub(crate) trait FullscreenOutputBlock: Send + Sync {
     /// Returns at most `max_lines` of the lifecycle-appropriate body tail.
     fn preview(&self, width: u16, max_lines: usize) -> Vec<Line<'static>>;
 
-    /// Returns the intersection of `range` with the locally retained logical body.
+    /// Returns the intersection of `range` with the locally retained, wrapped body rows.
     fn body(&self, width: u16, range: Range<usize>) -> Vec<Line<'static>>;
+}
+
+/// Wraps output into terminal rows before counting or selecting a viewport range.
+pub(crate) fn wrap_output_lines(
+    lines: impl IntoIterator<Item = Line<'static>>,
+    width: u16,
+) -> impl Iterator<Item = Line<'static>> {
+    let options = crate::wrapping::RtOptions::new(usize::from(width.max(1))).subsequent_indent(
+        Line::from(" ".repeat(usize::from(width.saturating_sub(1).min(4)))),
+    );
+    lines.into_iter().flat_map(move |line| {
+        crate::wrapping::word_wrap_line(&line, options.clone())
+            .iter()
+            .map(line_to_static)
+            .collect::<Vec<_>>()
+    })
 }
 
 /// Sanitizes a one-line summary and truncates it without splitting a grapheme cluster.
@@ -344,15 +367,26 @@ impl FullscreenOutputBlock for StructuredOutputHistoryCell {
         .into()
     }
 
-    fn preview(&self, _width: u16, max_lines: usize) -> Vec<Line<'static>> {
-        let start = self.fullscreen_body_lines.len().saturating_sub(max_lines);
-        self.fullscreen_body_lines[start..].to_vec()
+    fn body_line_count(&self, width: u16) -> usize {
+        wrap_output_lines(self.fullscreen_body_lines.iter().cloned(), width).count()
     }
 
-    fn body(&self, _width: u16, range: Range<usize>) -> Vec<Line<'static>> {
-        let start = range.start.min(self.fullscreen_body_lines.len());
-        let end = range.end.min(self.fullscreen_body_lines.len()).max(start);
-        self.fullscreen_body_lines[start..end].to_vec()
+    fn preview_line_count(&self, width: u16, max_lines: usize) -> usize {
+        wrap_output_lines(self.fullscreen_body_lines.iter().cloned(), width)
+            .take(max_lines)
+            .count()
+    }
+
+    fn preview(&self, width: u16, max_lines: usize) -> Vec<Line<'static>> {
+        let count = self.body_line_count(width);
+        self.body(width, count.saturating_sub(max_lines)..count)
+    }
+
+    fn body(&self, width: u16, range: Range<usize>) -> Vec<Line<'static>> {
+        wrap_output_lines(self.fullscreen_body_lines.iter().cloned(), width)
+            .skip(range.start)
+            .take(range.end.saturating_sub(range.start))
+            .collect()
     }
 }
 

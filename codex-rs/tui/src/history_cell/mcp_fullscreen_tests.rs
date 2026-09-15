@@ -102,3 +102,41 @@ fn failed_mcp_preview_keeps_error_visible() {
             .any(|span| span.content.contains("server unavailable"))
     );
 }
+
+#[test]
+fn long_mcp_output_wraps_before_counting_and_slicing_rows() {
+    let mut cell = McpToolCallCell::new(
+        "long".to_string(),
+        invocation(),
+        /*animations_enabled*/ false,
+    );
+    let _image = cell.complete(
+        Duration::from_millis(10),
+        Ok(result(
+            &["中文输出 abcdefghijklmnopqrstuvwxyz0123456789"],
+            /*is_error*/ false,
+        )),
+    );
+    let width = 24;
+    let rows = cell.body_line_count(width);
+    let full = cell.body(width, 0..rows);
+    assert!(full.iter().all(|line| line.width() <= usize::from(width)));
+    assert_eq!(
+        (0..rows)
+            .flat_map(|row| cell.body(width, row..row + 1))
+            .collect::<Vec<_>>(),
+        full
+    );
+    assert_eq!(cell.preview(width, /*max_lines*/ 2), full[rows - 2..]);
+    insta::assert_snapshot!(
+        "mcp_long_output_wrapped",
+        full.iter()
+            .map(|line| line
+                .spans
+                .iter()
+                .map(|span| span.content.as_ref())
+                .collect::<String>())
+            .collect::<Vec<_>>()
+            .join("\n")
+    );
+}
